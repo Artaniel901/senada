@@ -26,26 +26,35 @@ UNSURE_WORDS = 0.5  # Whisper's word confidence under which Penalar is told the 
 
 
 def interpret(line, reasoner, translator, recent: list, hints: tuple, log=lambda m: None, beam: int = 2,
-              unsure: bool = False, style: str = "casual") -> str:
+              unsure: bool = False, style: str = "casual", corrections=None, so_far=None) -> str:
     """Fills in a heard line's translation: Penalar with the lines before it (fixing misheard words into
     `line.fixes`, Cicada's own field, so `line.shown` and the records carry them), NLLB when Penalar is off,
     doesn't know the pair or gives nothing usable. `recent` is the running context, updated here. `unsure`
     says Whisper doubted the words, so Penalar guesses less. `style`: everyday or formal wording
-    (reason.STYLES); NLLB has one way of writing only. Returns Penalar's note on what was meant, or ""."""
+    (reason.STYLES); NLLB has one way of writing only. A line the user corrected before (`corrections`)
+    is theirs at once. `so_far`: see Reasoner._chat. Returns Penalar's note on what was meant, or ""."""
     src, tgt = line.srcLang, line.dstLang
     note = ""
-    if src == tgt and reasoner is not None and reasoner.alive and reason.handles(src, tgt):
+    theirs = corrections.find(line.src, tgt, heard=True) if corrections else None
+    if theirs:
+        said = theirs["said"] or theirs["text"]
+        if said != line.src:
+            line.fixes = [LineFix(from_=line.src, to=said, user=True)]
+        if src != tgt:
+            line.dst = theirs["out"]
+    elif src == tgt and reasoner is not None and reasoner.alive and reason.handles(src, tgt):
         # Nothing to translate, but misheard words still get fixed so the transcript reads right.
         try:
             topic, words = hints
             line.fixes = [LineFix(from_=a, to=b) for a, b in reasoner.fix_line(line.src, src, recent, topic, words, unsure=unsure)] or None
         except Exception as e:
             log(f"penalar fix failed: {type(e).__name__}: {e}")
-    if src != tgt:
+    if src != tgt and not theirs:
         if reasoner is not None and reasoner.alive and reason.handles(src, tgt):
             try:
                 topic, words = hints
-                got = reasoner.translate_line(line.src, src, tgt, recent, topic, words, unsure=unsure, style=style)
+                got = reasoner.translate_line(line.src, src, tgt, recent, topic, words, unsure=unsure, style=style,
+                                              corrections=corrections, so_far=so_far)
                 if got:
                     line.dst = got.translation
                     line.fixes = [LineFix(from_=a, to=b) for a, b in got.fixes] or None
@@ -62,8 +71,8 @@ def interpret(line, reasoner, translator, recent: list, hints: tuple, log=lambda
 class LiveSession:
     def __init__(self, recognizer, translator, store: SessionStore, source: str, src: str, tgt: str,
                  on_event, wav_path: str | None = None, wav_speed: float = 1.0, reasoner=None,
-                 hints=lambda: ("", ""), candidates=None, style=lambda: "casual"):
-        self.recognizer, self.translator, self.store = recognizer, translator, store
+                 hints=lambda: ("", ""), candidates=None, style=lambda: "casual", corrections=None):
+        self.recognizer, self.translator, self.store, self.corrections = recognizer, translator, store, corrections
         self.style = style  # read per line, so switching Sehari-hari / Formal applies mid-meeting
         self.candidates = list(candidates or [])
         self.reasoner, self.hints = reasoner, hints
@@ -139,6 +148,10 @@ class LiveSession:
 
     def set_target(self, tgt: str) -> None:
         self.tgt = tgt
+
+    def corrected(self, was: tuple, now: tuple) -> None:
+        """The user corrected a line, (words, translation): the lines after it are read with theirs."""
+        self._recent[:] = [now if pair == was else pair for pair in self._recent]
 
     # Audio and the worker -------------------------------------------------------------------
 
@@ -250,7 +263,7 @@ class LiveSession:
                               srcLang=src, dstLang=tgt, via="room" if self.kind == "mic" else None)
         # The heard words show now; the finishing worker fills in the translation or the fixes.
         self._emit({"type": "line", "sid": self.sid, "id": line.id, "t": line.t, "src": line.src, "dst": None,
-                    "srcLang": src, "dstLang": tgt, "translating": src != tgt})
+                    "srcLang": src, "dstLang": tgt, "translating": src != tgt, "final": False})
         self._finish.put((line, heard.confidence < UNSURE_WORDS))
 
     def _complete(self, line, unsure: bool) -> None:
@@ -259,11 +272,13 @@ class LiveSession:
         behind = self._finish.qsize() >= 1 and self.translator is not None
         t0 = time.monotonic()
         note = interpret(line, None if behind else self.reasoner, self.translator, self._recent, self.hints(),
-                         unsure=unsure, style=self.style())
+                         unsure=unsure, style=self.style(), corrections=self.corrections, so_far=lambda text: self._emit(
+                             {"type": "line-words", "sid": self.sid, "id": line.id, "text": text}))
         self.lines += 1
         self.store.append(self.sid, line)
         self._emit({"type": "line", "sid": self.sid, "id": line.id, "t": line.t, "src": line.shown, "dst": line.dst,
                     "srcLang": src, "dstLang": tgt, "note": note, "fixes": [[f.from_, f.to] for f in line.fixes or []],
+                    **(self.corrections.mark(line) if self.corrections else {}),
                     "translateMs": round((time.monotonic() - t0) * 1000)})
 
     def _emit(self, event: dict) -> None:

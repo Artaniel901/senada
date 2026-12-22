@@ -25,13 +25,21 @@ itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk
   kata yang aman diganti ditukar dulu dengan kata bakunya ("mager" jadi "malas bergerak"). Kata yang
   juga punya arti biasa (cabut, garing, bet) hanya diberi catatan. Kata gaul Anda sendiri bisa
   ditambahkan di tab Model, **Bahasa gaul**, satu per baris: `kata = artinya`.
+- **Koreksi**: kalau terjemahannya salah, tekan **Koreksi** (pensil) dan tulis di atasnya. Terjemahan yang
+  sudah jadi disimpan apa adanya. Kalau yang Anda tulis adalah *maksudnya*, dalam bahasa apa pun, Senada
+  menerjemahkan ulang dengan maksud itu. Di Suara langsung dan Rekaman, kata yang salah dengar juga bisa
+  dibetulkan di situ. Teks yang sama lalu selalu memakai kata-kata Anda. Di teks lain yang artinya sama Penalar
+  sering ikut memakainya (8 dari 13 kalimat uji). Daftarnya ada di tab Model, dengan **Hapus** dan
+  **Kembalikan**, dan hanya tersimpan di komputer ini (`data/corrections.json`). Kalau Senada ditutup selagi
+  koreksi masih diterjemahkan, koreksinya tetap disimpan dulu.
 
 - **Teks**: ketik atau tempel teks, lalu terjemahkan antar **202 bahasa**, yaitu semua bahasa yang
   dikenal NLLB-200. Indonesia, Korea dan Inggris ada di depan; sisanya urut abjad di "Bahasa lain".
   Bahasa sumber dideteksi otomatis dari aksara dan kata-kata yang paling umum; yang masih meragukan
-  ditanyakan ke Penalar (0,1 detik). Bisa menerjemahkan sambil mengetik, dan terjemahan terbaru
-  disimpan di riwayat. Ada bahasa daerah (Jawa, Sunda, Minang, Bali, Banjar, Bugis, Aceh), bahasa
-  Arab sehari-hari (Mesir, Maroko, Irak, Syam, …), dan banyak bahasa Asia, Afrika dan Eropa.
+  ditanyakan ke Penalar (0,1 detik). Bisa menerjemahkan sambil mengetik; dengan Penalar, kata-katanya
+  muncul selagi ditulis. Terjemahan terbaru disimpan di riwayat. Ada bahasa daerah (Jawa, Sunda, Minang,
+  Bali, Banjar, Bugis, Aceh), bahasa Arab sehari-hari (Mesir, Maroko, Irak, Syam, …), dan banyak bahasa
+  Asia, Afrika dan Eropa.
   Suara langsung bisa mendengar 98 di antaranya; sisanya untuk teks.
 - **Suara langsung**: mendengarkan suara komputer (rapat, video, siaran) atau mikrofon. Setiap
   kalimat ditulis beserta terjemahannya, dan bahasanya dideteksi per kalimat, jadi rapat
@@ -65,7 +73,7 @@ itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk
 6. Untuk terjemahan yang paham maksud, unduh **Penalar · Kualitas** (4,8 GB). Mesinnya (llama.cpp,
    39 MB) ikut terunduh. Penalar memakai GPU lewat Vulkan, jadi kartu AMD dan Intel juga bisa.
 
-Model, pengaturan, riwayat dan rekaman tersimpan di folder ini: `models/` dan `data/`.
+Model, pengaturan, riwayat, koreksi dan rekaman tersimpan di folder ini: `models/` dan `data/`.
 
 ## Model
 
@@ -132,6 +140,7 @@ Yang baru ada di `senada/`:
   dari kalimat [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR).
 - `capture.py`: suara komputer lewat WASAPI loopback, plus mikrofon.
 - `live.py`: alur langsung.
+- `store.py`: pengaturan, riwayat dan koreksi.
 - `app.py`: jendela pywebview.
 - `catalog.py`: pengunduh model dengan cek SHA-256.
 
@@ -173,6 +182,10 @@ Komponen Sakuga ada di `ui/vendor/sakuga/` dan tidak diubah. Gayanya hanya diatu
 - Mutu terjemahan bahasa kecil bervariasi. Bahasa besar (Islandia, Zulu, Marathi, Cebuano) bagus;
   bahasa dengan sedikit data, misalnya Banjar dalam huruf Jawi atau Kashmir dalam Dewanagari, bisa
   memotong atau mencampur kalimat.
+- Kalau kalimat berikutnya tidak menyebut orangnya ("Dia masuk angin. Besok nggak bisa datang."), Penalar
+  kadang menulis "I", bukan "he" atau "she" (4 dari 11 kalimat uji). Betulkan dengan **Koreksi**.
+- Tanpa Penalar, maksud di **Koreksi** hanya bisa untuk teks satu kalimat. Untuk teks yang lebih panjang,
+  tulis terjemahannya.
 - Catatan rapat otomatis dan juru bahasa suara dari Cicada tidak ada di sini, karena keduanya butuh
   model bahasa besar atau suara sintetis.
 - Mikrofon laptop yang punya peredam gema bisa membuang suara dari speaker laptop sendiri. Ucapan

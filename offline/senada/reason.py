@@ -23,7 +23,7 @@ import urllib.request
 from ctypes import wintypes
 from dataclasses import dataclass, field
 
-from . import catalog, languages, paths, slang
+from . import catalog, detect, languages, paths, slang
 
 # The languages Gemma 4 writes well. The rest of NLLB-200 (Indonesia's regional languages, Arabic as
 # spoken, many African and minority languages) goes to NLLB, which was trained on each of them.
@@ -157,6 +157,54 @@ def style_rule(style: str, tgt: str) -> str:
     return (_STYLE[style] + _STYLE_EXAMPLES.get((style, tgt), "")).replace("{tgt}", english(tgt))
 
 
+# What the user corrected before, in a text that says much the same. As a list of corrections Penalar followed it in 17 of
+# 39 answers to made-up sentences; next to the slang, with this rule right after it, in 35.
+WORDING = ('"The user\'s wording" is how the user wants a phrase put. Where the text says the same, also inside a longer sentence or '
+           'with other endings, use those words instead of your own choice. Where the words mean something else, ignore it.\n')
+# Asked first, 0.11 s for each similar text. The rule alone let "I'm heading out", the user's "Gue cabut dulu.", into "Gue
+# cabut giginya dulu." too: in 20 of 76 answers where the shared words mean something else, after this question in 4 (and
+# in 50 instead of 54 of 60 where they mean the same).
+FITS_SYSTEM = ("You get a phrase with its translation, and a text. Does the text say what the translation says, in all of it or in a part of it? "
+               "Reply with only yes or no.")
+
+
+def _wording(c: dict) -> str:
+    return f'"{" ".join((c["said"] or c["text"]).split())}" = "{" ".join(c["out"].split())}"'
+
+
+def _slang(text: str, src: str, kept) -> str:
+    """The lines about single phrases: how the user wants them put (`kept`), then what the slang dictionary knows."""
+    known = [_wording(c) + " (the user's wording)" for c in kept]
+    if found := slang.notes(text, src):
+        known.append(found)
+    return ("Slang: " + "; ".join(known) + "\n" if known else "") + (WORDING if kept else "")
+
+
+# The user says what they meant, and Penalar translates once more. Told so in a note, it kept its own reading in 1 of 4
+# made-up cases. With their words in place of the misunderstood sentence the translation said it in 162 of 178; first it
+# has to say which sentence that is, or that they are only a remark about one.
+MEANT_SYSTEM = """Someone wrote the numbered sentences, was misunderstood, and now says what they meant, in any language. Are the new words a whole sentence that says the same as one of the numbered ones, or only a part of one or a remark about it?
+Reply with only the number of the sentence they can replace without losing anything it says, or 0 for a part or a remark (a thing, a person, a place, the tone, "X, not Y"), or "all" if they say all the numbered sentences again.
+Examples:
+1. Let's call it a day. / New words: kita sudahi dulu hari ini -> 1
+1. Oke. 2. Nanti aku hubungi. / New words: aku chat kamu besok pagi -> 2
+1. Thanks. 2. See you tomorrow. / New words: makasih, sampai ketemu besok -> all
+1. Ketemu di bank ya. / New words: tepi sungai -> 0
+1. Hujan. 2. Batal deh. / New words: karena hujan, kita nggak jadi pergi -> all
+1. Kapan itu? / New words: makan malam kita -> 0
+1. Dia yang bawa. / New words: kakakku -> 0
+1. He is sick. / New words: maksudnya keren, bukan sakit -> 0
+1. 배고파 죽겠어. / New words: aku lapar banget -> 1"""
+_REMARK = ('The writer\'s meaning, in other words: "{}". The translation must say this instead of the literal words, without adding '
+           'it as an extra sentence or an explanation; translate the rest of the text as usual.')
+_SENTENCE = re.compile(r"\S.*?(?:[.!?…]+[\"'”’)]*(?=\s|$)|[。！？]+[」』”’)]*|(?=\n)|$)", re.S)
+_END = re.compile(r"([.!?…。！？]+)[\"'”’)」』]*$")
+
+
+def sentences(text: str) -> int:
+    return len(_SENTENCE.findall(text))
+
+
 def word_list(words: str) -> list[str]:
     """The user's terms and names, one per line or comma-separated."""
     out = []
@@ -218,6 +266,15 @@ def parse_reply(reply: str) -> dict | None:
     if o["translation"].strip(".…[]() ").upper() == "UNCLEAR":  # the mark echoed back instead of "…"
         o["translation"] = "…"
     return o
+
+
+_WRITTEN = re.compile(r'"translation"\s*:\s*"((?:[^"\\]|\\u[0-9a-fA-F]{4}|\\["\\/bfnrt])*)')
+
+
+def written(reply: str) -> str:
+    """The translation as far as it goes, in a reply that is still being written."""
+    m = _WRITTEN.search(reply)
+    return json.loads(f'"{m[1]}"', strict=False) if m else ""
 
 
 @dataclass
@@ -394,35 +451,57 @@ class Reasoner:
             pass
 
     def _chat(self, user: str, system: str, max_tokens: int, timeout: float, think: bool = False,
-              wanted=lambda: True, shape: str = "json_object") -> str:
-        """One question, one whole answer. `wanted` is asked while waiting: once it says no, the connection is
-        closed (llama-server then stops working on the answer) and Superseded raised. `shape`: json_object | text."""
+              wanted=lambda: True, shape: str = "json_object", so_far=None) -> str:
+        """One question, one whole answer. `wanted` is asked while waiting and between the words: once it says no,
+        the connection is closed (llama-server then stops working on the answer) and Superseded raised. `shape`:
+        json_object | text. `so_far` is told the translation as it grows, 16 times a second at most."""
         thinking = 3000 if think else 0
         # The budget as well as the switch: asked for JSON, Gemma thinks about some sentences with the switch
         # off too, until no words are left for the answer.
         body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "temperature": 0.2, "max_tokens": max_tokens + thinking,
-                "response_format": {"type": shape},
+                "response_format": {"type": shape}, "stream": True,
                 "chat_template_kwargs": {"enable_thinking": think}, "thinking_budget_tokens": thinking}
-        if not wanted():
-            raise Superseded
         until = time.monotonic() + timeout
+
+        def go_on():
+            if not wanted():
+                raise Superseded
+            if time.monotonic() > until:
+                raise TimeoutError(f"no answer in {timeout:.0f} s")
+        go_on()
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        answer, shown, shown_at = "", "", 0.0
         try:
+            # "close": what came with the headers is not seen by select(), the server hanging up after it is.
             conn.request("POST", "/v1/chat/completions", json.dumps(body).encode(),
-                         {"Content-Type": "application/json", "Authorization": "Bearer " + self._key})
-            while not select.select([conn.sock], [], [], 0.05)[0]:
-                if not wanted():
-                    raise Superseded
-                if time.monotonic() > until:
-                    raise TimeoutError(f"no answer in {timeout:.0f} s")
-            r = conn.getresponse()
-            if r.status != 200:
-                raise RuntimeError(f"llama-server said {r.status}: {r.read(300)!r}")
-            out = json.load(r)
+                         {"Content-Type": "application/json", "Authorization": "Bearer " + self._key, "Connection": "close"})
+            sock = conn.sock
+
+            def arrives():
+                while not select.select([sock], [], [], 0.05)[0]:
+                    go_on()
+            arrives()
+            with conn.getresponse() as r:
+                if r.status != 200:
+                    raise RuntimeError(f"llama-server said {r.status}: {r.read(300)!r}")
+                arrives()  # the headers come at once, the first word when the question has been read
+                for row in r:
+                    go_on()
+                    if not row.startswith(b"data: {"):
+                        continue
+                    event = json.loads(row[6:])
+                    if "error" in event:
+                        raise RuntimeError(f"llama-server said {event['error']!r}")
+                    answer += event["choices"][0]["delta"].get("content") or ""
+                    if so_far and time.monotonic() - shown_at >= 0.06:
+                        words = written(answer)
+                        if words != shown:
+                            so_far(words)
+                            shown, shown_at = words, time.monotonic()
         finally:
             conn.close()
-        return out["choices"][0]["message"].get("content") or ""
+        return answer
 
     # What the app asks ---------------------------------------------------------------------
 
@@ -432,11 +511,47 @@ class Reasoner:
         reply = self._chat(text[:500], LANGUAGE_SYSTEM, max_tokens=8, timeout=20, wanted=wanted, shape="text")
         return _CODES.get(reply.strip(' ."`\n').lower())
 
-    def translate_text(self, text: str, src: str, tgt: str, context: str = "", words: str = "",
-                       think: bool = False, style: str = "casual", wanted=lambda: True) -> tuple[str, str] | None:
+    def meant(self, text: str, src: str, meaning: str) -> tuple[str, str, str, str]:
+        """What to translate now that the user has said what they meant: (text, its language, context, remark)."""
+        new = " ".join(meaning.split())
+        pieces = chunks(text)
+        for i, piece in enumerate(pieces):
+            found = list(_SENTENCE.finditer(piece))
+            asked = " ".join(f"{n}. {s[0]}" for n, s in enumerate(found, 1)) + f" / New words: {new} ->"
+            reply = self._chat(asked, MEANT_SYSTEM, max_tokens=4, timeout=20, shape="text")
+            n = re.search(r"\d+", reply)
+            if "all" in reply.lower():
+                first, last = 1, len(found)
+            elif n and 0 < int(n[0]) <= len(found):
+                first = last = int(n[0])
+            else:
+                continue
+            first, last = found[first - 1], found[last - 1]
+            if first[0][0].isupper():
+                new = new[0].upper() + new[1:]
+            if not _END.search(new) and (end := _END.search(last[0])):
+                new += end[1]
+            pieces[i] = piece[:first.start()] + new + piece[last.end():]
+            if pieces != [new]:  # the sentences around it say enough: with this too, "Dia masuk angin" became "I've got a cold"
+                return "\n".join(pieces), src, "", ""
+            return new, detect.detect(meaning) or src, f'The writer first put it as: "{text[:300]}"', ""
+        if len(pieces) == 1:
+            return text, src, "", _REMARK.format(new)
+        # Beside a text that is asked in several pieces it is context: only one of them can be meant.
+        return text, src, _REMARK.format(new[:300]), ""  # translate_text cuts it after 600 letters
+
+    def _fitting(self, text: str, src: str, tgt: str, corrections, wanted=lambda: True) -> list:
+        """What the user corrected in texts like this one, where it means the same here."""
+        return [c for c in (corrections.similar(text, src, tgt) if corrections else [])
+                if "yes" in self._chat(f'Phrase: {_wording(c)}\nText: "{text}"', FITS_SYSTEM, max_tokens=4, timeout=20,
+                                       wanted=wanted, shape="text").lower()]
+
+    def translate_text(self, text: str, src: str, tgt: str, context: str = "", words: str = "", think: bool = False,
+                       style: str = "casual", wanted=lambda: True, so_far=None, corrections=None, remark: str = "") -> tuple[str, str] | None:
         """A typed or pasted text, whole (so every sentence sees the others): (translation, note), or
         None when the model gave nothing usable and the caller falls back to NLLB. `style`: STYLES.
-        `wanted`: see _chat."""
+        `wanted`, `so_far`: see _chat. `corrections`: store.Corrections, for the phrases the user put right before.
+        `remark`: from meant()."""
         system = TEXT_SYSTEM.format(src=english(src), tgt=english(tgt), style=style_rule(style, tgt))
         terms = word_list(words)
         out, notes, before = [], [], ""
@@ -446,13 +561,13 @@ class Reasoner:
                 user += "Context: " + context.strip()[:600] + "\n"
             if terms:
                 user += "Word list: " + "; ".join(terms) + "\n"
-            if found := slang.notes(piece, src):
-                user += "Slang: " + found + "\n"
+            user += _slang(piece, src, self._fitting(piece, src, tgt, corrections, wanted))
             if before:
                 user += "The text just before (already translated):\n" + before[-600:] + "\n"
-            user += f"\nTranslate from {english(src)} into {english(tgt)}:\n{piece}"
-            reply = self._chat(user, system, max_tokens=min(3000, 200 + len(piece) * 3),
-                               timeout=300 if think else 90, think=think, wanted=wanted)
+            user += f"\nTranslate from {english(src)} into {english(tgt)}:\n{piece}" + (f"\n\n{remark}" if remark else "")
+            reply = self._chat(user, system, max_tokens=min(3000, 200 + len(piece + remark) * 3),
+                               timeout=300 if think else 90, think=think, wanted=wanted,
+                               so_far=so_far and (lambda words: so_far("\n".join([*out, words]))))
             parsed = parse_reply(reply)
             if parsed is None:
                 return None
@@ -463,26 +578,26 @@ class Reasoner:
         return "\n".join(out), " ".join(notes)
 
     @staticmethod
-    def _line_prompt(text: str, src: str, recent, topic: str, terms: list, unsure: bool = False) -> str:
+    def _line_prompt(text: str, src: str, tgt: str, recent, topic: str, terms: list, unsure: bool = False, kept=()) -> str:
         user = ""
         if topic.strip():
             user += "Topic: " + topic.strip()[:300] + "\n"
         if terms:
             user += "Word list: " + "; ".join(terms) + "\n"
-        if found := slang.notes(text, src):
-            user += "Slang: " + found + "\n"
+        user += _slang(text, src, kept)
         if recent:
             user += "Earlier lines:\n" + "\n".join(f"- {s}" + (f"  =>  {d}" if d else "") for s, d in recent[-6:]) + "\n"
         return user + f"\nLine ({english(src)}){' UNCLEAR' if unsure else ''}: {text}"
 
-    def translate_line(self, text: str, src: str, tgt: str, recent: list | None = None, topic: str = "",
-                       words: str = "", unsure: bool = False, style: str = "casual") -> Line | None:
+    def translate_line(self, text: str, src: str, tgt: str, recent: list | None = None, topic: str = "", words: str = "",
+                       unsure: bool = False, style: str = "casual", so_far=None, corrections=None) -> Line | None:
         """One heard line with the lines before it: the translation, the misheard words it fixed, and a
-        note when the meaning isn't what the words say. `unsure`: Whisper doubted the words."""
+        note when the meaning isn't what the words say. `unsure`: Whisper doubted the words. `so_far`,
+        `corrections`: see translate_text."""
         terms = word_list(words)
-        reply = self._chat(self._line_prompt(text, src, recent, topic, terms, unsure),
+        reply = self._chat(self._line_prompt(text, src, tgt, recent, topic, terms, unsure, self._fitting(text, src, tgt, corrections)),
                            LINE_SYSTEM.format(src=english(src), tgt=english(tgt), style=style_rule(style, tgt)),
-                           max_tokens=min(1200, 200 + len(text) * 3), timeout=60)
+                           max_tokens=min(1200, 200 + len(text) * 3), timeout=60, so_far=so_far)
         parsed = parse_reply(reply)
         if parsed is None:
             return None
@@ -493,7 +608,7 @@ class Reasoner:
         """A line heard in the language it is shown in: no translation, only the misheard words, so the
         transcript itself reads right."""
         terms = word_list(words)
-        reply = self._chat(self._line_prompt(text, src, recent, topic, terms, unsure), FIX_SYSTEM.format(src=english(src)),
+        reply = self._chat(self._line_prompt(text, src, src, recent, topic, terms, unsure), FIX_SYSTEM.format(src=english(src)),
                            max_tokens=min(800, 120 + len(text) * 2), timeout=60)
         a, b = reply.find("{"), reply.rfind("}")
         try:

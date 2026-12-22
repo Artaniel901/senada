@@ -1,0 +1,92 @@
+/* ───────── Koreksi ───────── */
+.fix {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 12px 0 8px;
+  font: 600 13.5px/1 var(--text); color: var(--ink); background: var(--card);
+  border: 2px solid var(--ink); border-radius: 10px; cursor: pointer;
+  transition: box-shadow .12s ease-out;
+}
+.fix:hover { box-shadow: 2px 3px 0 var(--soft); }
+.fix:active { box-shadow: none; }
+.fix:focus-visible { outline: 2.5px solid var(--pink); outline-offset: 2px; }
+.fix[aria-disabled="true"] { opacity: .42; cursor: default; box-shadow: none; }
+.plain[aria-disabled="true"] { opacity: .42; cursor: default; border-bottom-color: var(--soft); }
+.ico { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.ico .voice { stroke: none; }
+.fix.kept .ico .voice { stroke: var(--pink); stroke-width: 2.6; }
+/* On a line it stands under the time, where the row is empty anyway: the text keeps its full width */
+.lines { margin-left: -12px; padding-left: 12px; }  /* room for the button's focus ring: the list clips what sticks out */
+.lines .t > span { display: block; }
+.fix.mini { min-height: 28px; padding: 0 5px; margin: 5px 0 0 -7px; border-color: transparent; background: none; color: var(--dim); border-radius: 9px; }
+.lines li:hover .fix.mini { color: var(--ink); }
+.fix.mini:hover, .fix.mini[aria-expanded="true"] { border-color: var(--ink); background: var(--card); color: var(--ink); }
+.fix.mini.kept { background: var(--lav); color: var(--ink); }
+
+/* Working: the logo's two voices run until the last word is there */
+.voices { display: block; width: 40px; height: 24px; fill: none; stroke: var(--ink); stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
+.voices .pink { stroke: var(--pink); }
+.voices path { stroke-dasharray: 100 100; animation: voices 1.5s cubic-bezier(.45, 0, .4, 1) infinite; }
+@keyframes voices { 0% { stroke-dashoffset: 100; } 55%, 62% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -100; } }
+#working { flex: none; }
+#outSheet > .cel-foot { padding-block: 6px; }  /* the taller button keeps the two sheets' foot lines level */
+.word { animation: word .2s ease-out; }
+@keyframes word { from { opacity: .2; } }
+.lines .dst.pending { min-height: 27px; font-size: 19px; color: var(--ink); }
+
+.lines .error { grid-column: 2; margin: 2px 0 0; font-size: 13px; line-height: 1.5; color: #b0215f; }
+
+/* Model page: the corrections in rows of two languages, so they never look like the word lists above them */
+.fixes { grid-column: 1 / -1; }
+#fixList { list-style: none; margin: 0; padding: 0; max-height: 336px; overflow-y: auto; border-top: 1.5px solid var(--line); }
+#fixList li { display: grid; grid-template-columns: 150px 1fr 1fr 88px; gap: 4px 18px; align-items: start; padding: 11px 2px; border-bottom: 1.5px solid var(--line); }
+#fixList li:last-child { border-bottom: 0; }
+#fixList p { margin: 0; overflow-wrap: anywhere; }
+#fixList .pair-tag { font: 700 12.5px var(--display); color: var(--ink-2); padding-top: 3px; }
+#fixList .from { color: var(--dim); }
+#fixList .meant { font-size: 13px; color: var(--ink-2); }
+#fixList .plain { justify-self: end; margin-top: -3px; }
+#fixList .plain:focus-visible { outline-offset: -.5px; }  /* the list clips what sticks out */
+#fixList .gone .pair-tag, #fixList .gone p { color: var(--dim); text-decoration: line-through; }
+@media (max-width: 1060px) {
+  #fixList li { grid-template-columns: 1fr 1fr 88px; }
+  #fixList .pair-tag { grid-column: 1 / -1; padding-top: 0; }
+}
+@media (max-width: 760px) {
+  #fixList li { grid-template-columns: 1fr 88px; }
+  #fixList .from, #fixList .to { grid-column: 1; }
+  #fixList .plain { grid-column: 2; grid-row: 2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voices path { animation: none; stroke-dasharray: none; }
+  .word { animation: none; }
+  .fix { transition: none; }
+}
+
+/* ───────── Write over the wrong words ─────────
+   White is the sheet you may write on, lavender the one Senada writes on. While you correct, the result sheet is
+   white and its shadow pink; the words stay where they were. */
+.cel.out.fixing { background: var(--card); box-shadow: 5px 6px 0 var(--pink); }
+.cel.out.fixing > :not(.fix-sheet) { display: none; }
+.fix-sheet { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.fix-box { caret-color: var(--pink); field-sizing: content; }  /* as tall as its words, or a long text jumps away */
+.fix-box::selection, .line-box::selection { background: #d9d5ff; color: var(--ink); }
+.cel.out.fixing .fix-foot { border-top-color: var(--line); }
+.fix-foot, .line-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.fix-foot { padding: 9px 16px 11px 14px; }
+.acts { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+.kinds { box-shadow: none; }
+.kinds button { padding: 7px 12px; min-height: 32px; font-size: 13px; }
+.fix-foot sakuga-button::part(button), .line-foot sakuga-button::part(button) { padding: 8px 16px; font-size: 14.5px; white-space: nowrap; }
+
+/* A line: a box grows around each text, which keeps its left edge and its size */
+.lines li.fixing > .src, .lines li.fixing > .dst, .lines li.fixing > .note, .lines li.fixing > .fixed { display: none; }
+.line-fix { grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
+.heard { display: flex; align-items: flex-start; gap: 0; color: var(--dim); font-size: 14.5px; line-height: 1.5; }
+.heard .lang { flex: none; margin: 3px 6px 0 0; line-height: 1.5; }
+.line-box {
+  display: block; flex: 1; width: calc(100% + 12px); min-width: 0; field-sizing: content; max-height: 180px;
+  margin: -4px 0 0 -12px; padding: 4px 10px 5px; font: 400 19px/1.45 var(--text); color: var(--ink);
+  background: var(--card); border: 2px solid var(--ink); border-radius: 10px; caret-color: var(--pink);
+}
+.line-box.said { width: auto; margin: -5px 0 8px 0; padding: 3px 8px; font-size: 14.5px; line-height: 1.5; color: var(--ink-2); border: 2px solid var(--line); }
+.line-box:focus { border-color: var(--ink); box-shadow: 3px 3px 0 var(--pink); }
+.line-foot { padding: 12px 4px 6px 0; }

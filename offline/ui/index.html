@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Senada</title>
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="koreksi.css">
 </head>
 <body>
 <header class="top">
@@ -41,11 +42,13 @@
           <button class="plain" id="clearSrc" type="button">Hapus teks</button>
         </div>
       </div>
-      <div class="cel out" aria-live="polite">
-        <div id="dstText" class="dst"></div>
-        <p class="note" id="dstNote" hidden></p>
+      <div class="cel out" id="outSheet">
+        <div id="dstText" class="dst" aria-live="polite"></div>
+        <p class="note" id="dstNote" aria-live="polite" hidden></p>
         <div class="cel-foot">
-          <span class="hint" id="timing"></span>
+          <span id="working" hidden></span>
+          <span class="hint" id="timing" role="status"></span>
+          <button class="fix" id="fixDst" type="button" aria-disabled="true"><span>Koreksi</span></button>
           <button class="plain" id="copyDst" type="button">Salin</button>
         </div>
       </div>
@@ -160,6 +163,10 @@
           </label>
         </div>
       </div>
+      <div class="panel fixes" id="fixPanel" hidden>
+        <h2>Koreksi tersimpan</h2>
+        <ol id="fixList"></ol>
+      </div>
       <div class="panel">
         <h2>Penerjemah</h2>
         <div id="mtModels" class="models"></div>
@@ -192,6 +199,7 @@
 <script src="vendor/sakuga/slider.js"></script>
 <script src="vendor/sakuga/checkbox.js"></script>
 <script src="vendor/sakuga/input.js"></script>
+<script src="koreksi.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

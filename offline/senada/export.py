@@ -30,6 +30,7 @@ def as_srt(lines: list, translated: bool = True) -> str:
         end = lines[i + 1].t if i + 1 < len(lines) else l.t + 4.0
         end = min(end, l.t + 8.0)
         body = (l.dst or _src(l)) if translated else _src(l)
+        body = "\n".join(row for row in body.splitlines() if row.strip())  # an empty one would end the subtitle
         out += [str(i + 1), f"{_clock(l.t, True)} --> {_clock(max(end, l.t + 0.5), True)}", body, ""]
     return "\n".join(out)
 

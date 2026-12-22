@@ -114,31 +114,56 @@ class Companion(unittest.TestCase):
 
 
 class SlowServer:
-    """llama-server's side of a request: answers after `delay` seconds unless the caller has hung up. `thinks`:
-    the words Gemma would spend thinking first; what is left of max_tokens is for the answer."""
+    """llama-server's side of a request, as it does it: the headers at once, the first word after `delay` seconds,
+    the rest letter by letter with `pace` seconds in between, and the connection stays open. It stops when the
+    caller hangs up. `thinks`: the words Gemma would spend thinking first; what is left of max_tokens is for the
+    answer."""
 
-    def __init__(self, delay: float = 0.0, status: int = 200, thinks: int = 0):
+    def __init__(self, delay: float = 0.0, status: int = 200, thinks: int = 0, pace: float = 0.0, says: str = "Hi."):
         self.hung_up = threading.Event()
         me = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def left(self, seconds):
+                end = time.monotonic() + seconds
+                while time.monotonic() < end:
+                    if select.select([self.connection], [], [], 0.005)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                        me.hung_up.set()
+                        return True
+                return False
+
+            def chunk(self, data):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+
             def do_POST(self):
                 asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if status != 200:
+                    body = b'{"error": {"message": "no"}}'
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 allowed = asked.get("thinking_budget_tokens", -1)
                 spent = thinks if allowed < 0 else min(thinks, allowed)
-                answer = '{"translation": "Hi.", "note": ""}' if spent < asked["max_tokens"] else ""
+                answer = json.dumps({"translation": says, "note": ""}) if spent < asked["max_tokens"] else ""
                 if asked["response_format"]["type"] == "text":
                     answer = "id"
-                end = time.monotonic() + delay
-                while time.monotonic() < end:
-                    if select.select([self.connection], [], [], 0.02)[0] and not self.connection.recv(1, socket.MSG_PEEK):
-                        me.hung_up.set()
-                        return
-                body = json.dumps({"choices": [{"message": {"content": answer}}]}).encode()
-                self.send_response(status)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                self.wfile.write(body)
+                if self.left(delay):
+                    return
+                for delta in [{"role": "assistant", "content": None}, *({"content": c} for c in answer)]:
+                    self.chunk(b"data: " + json.dumps({"choices": [{"delta": delta}]}).encode() + b"\n\n")
+                    if pace and self.left(pace):
+                        return
+                self.chunk(b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\n')
+                self.chunk(b"data: [DONE]\n\n")
+                self.chunk(b"")
 
             def log_message(self, *a):
                 pass
@@ -160,6 +185,41 @@ class HangingUp(unittest.TestCase):
 
     def test_an_answer_comes_back(self):
         self.assertEqual(self.serve(delay=0.1).penalar().translate_text("Halo.", "id", "en"), ("Hi.", ""))
+
+    def test_an_answer_that_is_there_at_once_is_not_waited_for(self):
+        # The server keeps the connection open afterwards: waiting for it to say more would take 90 s.
+        penalar, t0 = self.serve().penalar(), time.monotonic()
+        for _ in range(20):
+            self.assertEqual(penalar.translate_text("Halo.", "id", "en"), ("Hi.", ""))
+        self.assertLess(time.monotonic() - t0, 3)
+
+    def test_the_words_show_while_they_are_written(self):
+        seen = []
+        got = self.serve(pace=0.02, says="Not a bad idea.").penalar().translate_text(
+            "Boleh juga idemu.", "id", "en", so_far=lambda text: seen.append((time.monotonic(), text)))
+        self.assertEqual(got, ("Not a bad idea.", ""))
+        words = [text for _, text in seen]
+        self.assertGreater(len(words), 2)
+        self.assertEqual(words, sorted(set(words), key=len))  # it only ever grows
+        self.assertTrue(all(w and "Not a bad idea.".startswith(w) for w in words), words)
+        # Not at every letter: the page would redraw 80 times a second.
+        self.assertGreater(min(b - a for (a, _), (b, _) in zip(seen, seen[1:])), 0.03)
+
+    def test_a_text_in_pieces_shows_the_pieces_before(self):
+        seen, long = [], "\n".join(["Kalimat ini cukup panjang untuk satu baris penuh."] * 80)
+        self.serve(pace=0.01).penalar().translate_text(long, "id", "en", so_far=seen.append)
+        self.assertTrue(any(s.startswith("Hi.\nHi.\nH") for s in seen), seen[-3:])
+
+    def test_a_text_nobody_wants_any_more_stops_in_the_middle_of_its_answer(self):
+        s, seen, t0 = self.serve(pace=0.03), [], time.monotonic()
+        with self.assertRaises(reason.Superseded):
+            s.penalar().translate_text("Halo.", "id", "en", wanted=lambda: not seen, so_far=seen.append)
+        self.assertLess(time.monotonic() - t0, 3)
+        self.assertTrue(s.hung_up.wait(2))
+
+    def test_an_answer_that_never_ends_is_an_error(self):
+        with self.assertRaises(TimeoutError):
+            self.serve(pace=0.05, says="a" * 200).penalar()._chat("x", "y", 10, timeout=0.5)
 
     def test_a_text_that_sets_it_thinking_still_gets_its_answer(self):
         # Asked for JSON, Gemma thinks about some sentences even with thinking off, until no words are left for

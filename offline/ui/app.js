@@ -58,17 +58,19 @@ class LangBar {
     this.host.replaceChildren(tabs, more);
     this.tabs = tabs;
   }
-  set(id, rebuild = true) {
+  set(id, rebuild = true, quiet = false) {
     if (!id) return;
     const changed = id !== this.value;
     this.value = id;
     if (rebuild) this.render();
-    if (changed) this.onChange?.(id);
+    if (changed && !quiet) this.onChange?.(id);
   }
 }
 
 // ───────── Text ─────────
 let srcBar, tgtBar, typingTimer = null, lastAsked = '';
+let ask = 0;        // number of the newest request: words and answers of an older one are dropped
+let result = null;  // what the lavender sheet shows: { text, src, tgt, out, meaning }
 
 function setupText() {
   srcBar = new LangBar($('textSrcBar'), { auto: true, value: state.settings.textSrc, onChange: (v) => { save({ textSrc: v }); translateNow(); } });
@@ -81,20 +83,22 @@ function setupText() {
     typingTimer = setTimeout(() => translateNow(), 550);
   });
   src.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('go').impact?.(); translateNow(true); }
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('go').impact?.(); Koreksi.run() || translateNow(true); }
   });
   $('asType').checked = !!state.settings.translateAsYouType;
   $('asType').addEventListener('change', () => save({ translateAsYouType: $('asType').checked }));
-  $('go').addEventListener('click', () => translateNow(true));
+  $('go').addEventListener('click', () => Koreksi.run() || translateNow(true));
   $('swap').addEventListener('click', swap);
   $('deep').checked = !!state.settings.thinkDeep;
   $('deep').addEventListener('change', () => save({ thinkDeep: $('deep').checked }));
   keepTyped($('textContext'), 'textContext', () => { lastAsked = ''; });
   setupStyle();
-  $('clearSrc').addEventListener('click', () => { src.value = ''; $('dstText').textContent = ''; showNote(''); $('detected').textContent = ''; $('count').textContent = '0'; src.focus(); });
+  setupFixes();
+  on('words', (e) => { if (e.ask === ask && !$('working').hidden) writeWords(e.text); });
+  $('clearSrc').addEventListener('click', () => { src.value = ''; clearResult(); $('count').textContent = '0'; src.focus(); });
   $('copyDst').addEventListener('click', async () => {
     const text = $('dstText').textContent;
-    if (!text) return;
+    if (!text || !$('working').hidden) return;  // never half a translation
     await navigator.clipboard.writeText(text);
     toast(t('Terjemahan disalin'));
   });
@@ -125,11 +129,11 @@ const penalarOn = () => !!state.engines.llm;
 // Sehari-hari / Formal: one setting, a switch on both pages; live picks it up from the next line.
 function setupStyle() {
   const show = () => {
-    for (const b of document.querySelectorAll('.style-switch button')) {
+    for (const b of document.querySelectorAll('.style-switch [data-style]')) {
       b.setAttribute('aria-pressed', String(b.dataset.style === (state.settings.style || 'casual')));
     }
   };
-  for (const b of document.querySelectorAll('.style-switch button')) {
+  for (const b of document.querySelectorAll('.style-switch [data-style]')) {
     b.addEventListener('click', async () => {
       if (b.dataset.style === state.settings.style) return;
       await save({ style: b.dataset.style });
@@ -141,21 +145,22 @@ function setupStyle() {
   show();
 }
 
+const askKey = (deep = false) => `${srcBar.value}|${tgtBar.value}|${deep}|${$('srcText').value}`;
 async function translateNow(pressed = false) {
+  clearTimeout(typingTimer);  // what was typed last is in this one
+  typingTimer = null;
+  if (!pressed && Koreksi.holds()) return;
   const text = $('srcText').value;
   const deep = pressed && $('deep').checked && penalarOn();
-  const key = `${srcBar.value}|${tgtBar.value}|${deep}|${text}`;
-  if (!text.trim()) { $('dstText').textContent = ''; showNote(''); $('detected').textContent = ''; return; }
+  const key = askKey(deep);
+  if (!text.trim()) { clearResult(); return; }
   if (!pressed && key === lastAsked) return;
   lastAsked = key;
-  $('dstText').classList.add('busy');
-  $('timing').textContent = '';
-  const r = await api.translate(text, srcBar.value, tgtBar.value, true, deep);
-  if (key !== lastAsked) return; // a newer request is on its way
-  $('dstText').classList.remove('busy');
-  if (r.error) { $('dstText').textContent = ''; showNote(''); $('timing').textContent = tMsg(r.error); return; }
-  $('dstText').textContent = r.text;
-  showNote(r.note);
+  const tgt = tgtBar.value;
+  const r = await write((n) => api.translate(text, srcBar.value, tgt, true, deep, n));
+  if (!r) return; // a newer request is on its way
+  if (r.error) { showResult(null); $('timing').textContent = tMsg(r.error); return; }
+  showResult({ text, src: r.src, tgt, out: r.text, meaning: fixFor(text, tgt)?.meaning || '' }, r.note);
   state.detected = r.src;
   $('detected').textContent = srcBar.value === 'auto' ? (r.guessed ? t('Terdeteksi: {lang}', { lang: langName(r.guessed) }) : t('Bahasa tidak dikenali, dianggap {lang}', { lang: langName(r.src) })) : '';
   $('timing').textContent = r.src === tgtBar.value ? t('Bahasa asal dan tujuan sama') : '';
@@ -163,13 +168,61 @@ async function translateNow(pressed = false) {
   refreshHistory();
 }
 
+// Runs one request and shows its words as they are written.
+async function write(call) {
+  const n = ++ask;
+  Koreksi.close();
+  $('timing').textContent = '';
+  setWorking(true);
+  const r = await tried(call(n));
+  if (n !== ask) return null;
+  setWorking(false);
+  return r;
+}
+// The old translation stays, grey, until the first new word; the voices in the foot run until the last one.
+function setWorking(yes) {
+  $('dstText').classList.toggle('busy', yes);
+  $('outSheet').setAttribute('aria-busy', String(yes));
+  $('working').hidden = !yes;
+  $('copyDst').setAttribute('aria-disabled', String(yes));
+  $('fixDst').setAttribute('aria-disabled', String(yes || !result));
+}
+function writeWords(text) {
+  const box = $('dstText');
+  if (box.classList.contains('busy')) { box.classList.remove('busy'); box.replaceChildren(); showNote(''); }
+  addWords(box, text);
+}
+// `text` is everything so far: what is new comes in softly, a fresh start replaces it all.
+function addWords(box, text) {
+  const there = box.textContent;
+  if (text.startsWith(there)) box.append(el('span', { className: 'word', textContent: text.slice(there.length) }));
+  else box.textContent = text;
+}
+function showResult(r, note = '') {
+  result = r && r.out && r.src !== r.tgt ? { ...r, note } : null;  // nothing to correct when nothing was translated
+  $('dstText').classList.remove('busy');
+  $('dstText').textContent = r ? r.out : '';
+  showNote(note);
+  $('fixDst').setAttribute('aria-disabled', String(!result));
+  markFix($('fixDst'), !!result && !!fixFor(result.text, result.tgt));
+}
+function clearResult() {
+  ask++;
+  lastAsked = '';
+  Koreksi.close();
+  setWorking(false);
+  showResult(null);
+  $('detected').textContent = '';
+  $('timing').textContent = '';
+}
+
 function swap() {
   const from = srcBar.value === 'auto' ? (state.detected || 'id') : srcBar.value;
   const to = tgtBar.value;
-  const out = $('dstText').textContent;
+  const out = $('working').hidden ? $('dstText').textContent : result?.out;  // never half a translation
   srcBar.set(to);
   tgtBar.set(from);
-  if (out) { $('srcText').value = out; $('dstText').textContent = ''; $('count').textContent = num(out.length); }
+  if (out) { $('srcText').value = out; showResult(null); $('count').textContent = num(out.length); }
   save({ textSrc: to, textTgt: from });
   translateNow(true);
 }
@@ -183,10 +236,13 @@ function renderHistory(items) {
       el('p', { className: 'from', textContent: h.text }),
       el('p', { textContent: h.out }));
     const load = () => {
-      $('srcText').value = h.text; $('dstText').textContent = h.out;
-      srcBar.set(h.src); tgtBar.set(h.tgt);
+      clearResult();
+      $('srcText').value = h.text;
+      srcBar.set(h.src, true, true); tgtBar.set(h.tgt, true, true);
+      save({ textSrc: h.src, textTgt: h.tgt });
       $('count').textContent = num(h.text.length);
-      lastAsked = `${h.src}|${h.tgt}|${h.text}`;
+      lastAsked = askKey();
+      showResult({ text: h.text, src: h.src, tgt: h.tgt, out: h.out, meaning: fixFor(h.text, h.tgt)?.meaning || '' });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
     li.addEventListener('click', load);
@@ -296,6 +352,12 @@ function setupLive() {
   on('partial', showPartial);
   on('partial-gone', dropPartial);
   on('line', (e) => { dropPartial(); addLine($('liveLines'), e, true); });
+  on('line-words', (e) => {
+    for (const list of document.querySelectorAll('.lines')) {
+      const box = findLine(list, e)?.querySelector('.dst.pending');
+      if (box) { box.querySelector('.voices')?.remove(); addWords(box, e.text); }
+    }
+  });
   on('error', (e) => { $('liveState').textContent = t('Berhenti: {message}', { message: tMsg(e.message) }); });
   on('file-progress', (e) => $('fileProgress')?.set(e.value));
 }
@@ -306,27 +368,40 @@ function showPartial(e) {
   let li = list.querySelector('li.partial');
   if (!li) { li = el('li', { className: 'partial' }); list.append(li); }
   li.replaceChildren(el('span', { className: 't', textContent: clock(e.t) }), el('div', { className: 'dst', textContent: e.src }));
-  li.scrollIntoView({ block: 'nearest' });
+  if (!list.querySelector('.fixing')) li.scrollIntoView({ block: 'nearest' });  // stay with the line being corrected
 }
 function dropPartial() { $('liveLines').querySelector('li.partial')?.remove(); }
 
-// A heard line, or the same line again once Penalar has translated it (same id: replaced in place).
+// Line ids start at h1-1 again in every session, so a line is known by its session and its id.
+const findLine = (list, { sid = '', id }) => (id ? list.querySelector(`li[data-id="${CSS.escape(id)}"][data-sid="${CSS.escape(sid)}"]`) : null);
+
+// A heard line, or the same line again once Penalar has translated it (replaced in place).
 function addLine(list, line, fresh) {
   const pending = !!line.translating;
+  const time = el('div', { className: 't' }, el('span', { textContent: clock(line.t) }));
   const kids = [
-    el('span', { className: 't', textContent: clock(line.t) }),
+    time,
     el('div', { className: 'src' }, el('span', { className: 'lang', textContent: langName(line.srcLang) }), line.src),
-    el('div', { className: pending ? 'dst pending' : 'dst', textContent: pending ? t('Menerjemahkan…') : line.dst || line.src }),
+    el('div', { className: pending ? 'dst pending' : 'dst', textContent: pending ? '' : line.dst || line.src }, pending ? voices() : null),
   ];
   if (line.fixes?.length) kids.push(el('p', { className: 'fixed', textContent: t('Dibetulkan dari yang terdengar: {fixes}', { fixes: line.fixes.map(([a, b]) => `${a} → ${b}`).join(', ') }) }));
   if (line.note) kids.push(el('p', { className: 'note', textContent: t('Catatan: {text}', { text: line.note }) }));
-  const old = line.id && list.querySelector(`li[data-id="${CSS.escape(line.id)}"]`);
-  if (old) { old.replaceChildren(...kids); return; }
+  if (line.error) kids.push(el('p', { className: 'error', role: 'alert', textContent: tMsg(line.error) }));
+  const old = findLine(list, line);
+  const li = old || el('li', { className: fresh ? 'fresh' : '' });
+  if (!pending && line.final !== false && line.id) time.append(lineFixButton(!!line.corrected, () => Koreksi.line(list, li, line)));
+  if (old) {
+    const form = old.querySelector('.line-fix');  // open for correcting right now: what is written there stays
+    for (const k of [...old.children]) if (k !== form) k.remove();
+    old.prepend(...kids);
+    if (form) old.querySelector('.fix')?.setAttribute('aria-expanded', 'true');
+    return;
+  }
   list.querySelector('.fresh')?.classList.remove('fresh');
-  const li = el('li', { className: fresh ? 'fresh' : '' }, ...kids);
-  if (line.id) li.dataset.id = line.id;
+  li.append(...kids);
+  if (line.id) Object.assign(li.dataset, { id: line.id, sid: line.sid || '' });
   list.append(li);
-  if (fresh) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (fresh && !list.querySelector('.fixing')) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 // ───────── Records ─────────
@@ -358,7 +433,7 @@ async function openRecord(id) {
   const box = $('recordDetail');
   if (s.error) { box.replaceChildren(el('p', { className: 'error', textContent: tMsg(s.error) })); return; }
   const list = el('ol', { className: 'lines' });
-  for (const l of s.lines) addLine(list, l, false);
+  for (const l of s.lines) addLine(list, { ...l, sid: s.id }, false);
   const fmt = el('select', { title: t('Format berkas') });
   for (const [v, label] of [['txt', 'Teks dua bahasa (.txt)'], ['srt', 'Subtitle terjemahan (.srt)'], ['md', 'Tabel Markdown (.md)']]) fmt.append(el('option', { value: v, textContent: t(label) }));
   const saveBtn = el('sakuga-button', { textContent: t('Simpan') });
@@ -531,6 +606,7 @@ async function start() {
   state.gpu = init.gpu;
   state.engines = init.engines;
   state.dataFolder = init.dataFolder;
+  state.fixes = init.corrections;
   setupText();
   setupLive();
   setupModels();
@@ -562,6 +638,7 @@ function showPage(name) {
   for (const p of document.querySelectorAll('.page')) p.hidden = p.id !== `page-${name}`;
   if ($('nav').selected !== PAGES.indexOf(name)) $('nav').selected = PAGES.indexOf(name);
   if (name === 'records') loadRecords();
+  if (name === 'models') loadFixes().then(renderFixes);
   if (name === 'models') api.models().then((r) => { state.models = r.models; state.gpu.installed = r.gpuInstalled; state.engines = { ...state.engines, ...r.engines }; renderModels(); });
 }
 

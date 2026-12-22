@@ -9,15 +9,18 @@ import threading
 import time
 import traceback
 from concurrent.futures import Future
+from contextlib import contextmanager
+from itertools import takewhile
 
 from . import __version__, catalog, detect, export, languages, paths, reason, slang, speech
-from .store import History, Settings
+from .store import Corrections, History, Settings
 
 catalog.use_gpu_libraries()
 
-from .core import Paths, SessionStore  # noqa: E402
+from .core import LineFix, Paths, SessionStore  # noqa: E402
 
 LOG = os.path.join(paths.data(), "senada.log")
+FINISHING = 120  # s: how long Senada stays on, unseen, for what is still to be saved; its longest text takes 58 to translate again
 
 
 def record_title(local, lang: str) -> str:
@@ -251,6 +254,9 @@ class Api:
         self._settings = Settings()
         slang.set_user(self._settings.get("slang"))
         self._history = History()
+        self._corrections = Corrections()
+        self._unfinished = []  # what still has to get to the disk before the window may go: corrections, a session's last lines
+        self._turns = {}
         self._records = SessionStore()
         self._engines = Engines(self._settings, self._emit)
         self._live = None
@@ -272,6 +278,10 @@ class Api:
             except Exception:
                 pass
 
+    def _words(self, **event):
+        """What the page is told while Penalar writes: `event` with the translation so far."""
+        return lambda text: self._emit({**event, "text": text})
+
     def _start_engines(self) -> None:
         threading.Thread(target=self._engines.load, name="engines", daemon=True).start()
 
@@ -287,6 +297,7 @@ class Api:
                     "title": catalog.GPU["title"], "blurb": catalog.GPU["blurb"], "sizeMb": catalog.GPU["size"] // 1_000_000},
             "engines": self._engines.state(),
             "history": self._history.items[:50],
+            "corrections": self._corrections.items,
             "dataFolder": paths.data(),
             # Development only: a script the page runs after it starts, to drive the real UI in checks.
             "drive": _drive_script(),
@@ -320,14 +331,15 @@ class Api:
     def detect(self, text: str):
         return detect.detect(text)
 
-    def translate(self, text: str, src: str, tgt: str, remember: bool = True, deep: bool = False) -> dict:
+    def translate(self, text: str, src: str, tgt: str, remember: bool = True, deep: bool = False, ask: int = 0) -> dict:
         """One text at a time: a newer one (the user typed on) stops the one before it. Left running, four
         pauses while typing made the last sentence wait for all four. The older call returns the newer
-        answer, never nothing: the page may have asked the same thing twice."""
+        answer, never nothing: the page may have asked the same thing twice. `ask`: the page's own number
+        for this request, sent along with its words while they are written."""
         mine = self._asked = Future()
         try:
             try:
-                got = self._translate(text, src, tgt, remember, deep, lambda: self._asked is mine)
+                got = self._translate(text, src, tgt, remember, deep, lambda: self._asked is mine, self._words(type="words", ask=ask))
             except reason.Superseded:
                 got = self._asked.result(300)
         except Exception as e:
@@ -336,10 +348,13 @@ class Api:
         mine.set_result(got)
         return got
 
-    def _translate(self, text: str, src: str, tgt: str, remember: bool, deep: bool, wanted) -> dict:
-        """Penalar when it is on and knows both languages, NLLB otherwise (and when Penalar gives nothing
-        usable). `deep` lets Penalar think first: the Translate button with Pikir lebih dalam, never typing."""
-        guessed = None
+    def _translate(self, text: str, src: str, tgt: str, remember: bool, deep: bool, wanted, so_far) -> dict:
+        """The user's own words where they corrected this very text before, otherwise what the engines make of it."""
+        guessed, theirs = None, self._corrections.find(text, tgt)
+        if theirs and theirs["src"] == tgt:  # about a line Whisper misheard, not about what someone typed
+            theirs = None
+        if theirs and src == "auto":
+            src = guessed = theirs["src"]
         if src == "auto":
             guessed, sure = detect.guess(text)
             if not sure:
@@ -349,6 +364,21 @@ class Api:
             # Nothing to translate: no engine needed (one still loading must not turn this into an error).
             return {"text": text, "note": "", "src": src, "guessed": guessed, "ms": 0, "device": None,
                     "engine": "none", "deep": False}
+        if theirs:
+            got = {"text": theirs["out"], "note": "", "ms": 0, "device": None, "engine": "corrected"}
+        else:
+            got = self._ask_engines(text, src, tgt, self._settings.get("textContext"), self._corrections, deep, wanted, so_far)
+        if "error" in got:
+            return got
+        if remember and self._settings.get("keepHistory") and text.strip():
+            self._history.add(src, tgt, text, got["text"])
+        return {**got, "src": src, "guessed": guessed, "deep": bool(deep and got["engine"] == "penalar")}
+
+    def _ask_engines(self, text: str, src: str, tgt: str, context: str, corrections: Corrections, deep: bool = False,
+                     wanted=lambda: True, so_far=None, meaning: str = "") -> dict:
+        """Penalar when it is on and knows both languages, NLLB otherwise (and when Penalar gives nothing
+        usable). `deep` lets Penalar think first: the Translate button with Pikir lebih dalam, never typing.
+        `meaning`: what the user says the text means, in any language, for the translation to say."""
         handled = reason.handles(src, tgt)
         if handled:
             self._engines.wait("llm")
@@ -360,10 +390,14 @@ class Api:
             return {"error": "Penerjemah belum siap. Unduh atau pilih modelnya di tab Model."}
         t = time.time()
         out, note, engine, device = None, "", "nllb", None
+        asked = rs is not None and handled
         while rs is not None and handled:
             try:
-                got = rs.translate_text(text, src, tgt, self._settings.get("textContext"), self._settings.get("words"), deep,
-                                        style=self._style(), wanted=wanted)
+                now, lang, before, remark = rs.meant(text, src, meaning) if meaning else (text, src, "", "")
+                if lang == tgt or not reason.handles(lang, tgt):
+                    lang = src
+                got = rs.translate_text(now, lang, tgt, "\n".join(c for c in (before, context) if c), self._settings.get("words"), deep,
+                                        style=self._style(), wanted=wanted, so_far=so_far, corrections=corrections, remark=remark)
                 if got:
                     out, note = got
                     engine, device = "penalar", rs.device
@@ -377,19 +411,23 @@ class Api:
                     break
                 rs = self._engines.reasoner  # the one asked left for a listening session: ask its successor
         if out is None:
+            if asked and meaning:
+                return {"error": "Terjemahan gagal: Penalar tidak menjawab."}
+            if meaning and reason.sentences(text) > 1:  # all NLLB could translate is the meaning: the others would be gone
+                return {"error": "Tanpa Penalar, maksud hanya bisa untuk satu kalimat. Tulis terjemahannya."}
             if tr is None:
                 return {"error": "Penalar tidak memberi terjemahan, dan NLLB belum siap."}
+            if meaning:
+                app_lang = self._settings.get("uiLang")
+                lang, sure = detect.guess(meaning)
+                text, src = meaning, lang if sure and lang else app_lang if app_lang != tgt else src
             try:
                 out = tr.translate(text, src, tgt)
                 device = tr.device
             except Exception as e:
                 log("translate failed: " + traceback.format_exc())
                 return {"error": f"Terjemahan gagal: {e}"}
-        ms = round((time.time() - t) * 1000)
-        if remember and self._settings.get("keepHistory") and text.strip() and src != tgt:
-            self._history.add(src, tgt, text, out)
-        return {"text": out, "note": note, "src": src, "guessed": guessed, "ms": ms, "device": device,
-                "engine": engine, "deep": bool(deep and engine == "penalar")}
+        return {"text": out, "note": note, "ms": round((time.time() - t) * 1000), "device": device, "engine": engine}
 
     def _ask_language(self, text: str, wanted) -> str | None:
         """Penalar names the language that the words leave open. None without it, or when it can't."""
@@ -402,6 +440,98 @@ class Api:
         except Exception:
             log("penalar language failed: " + traceback.format_exc())
             return None
+
+    def correct(self, fix: dict) -> dict:
+        """The pencil beside a text, or beside a line of a record (`sid`, `line`): what its translation should have
+        been. `translation`: the user's own words, kept as they are. Without one it is translated again, from what was
+        really `said` where Whisper misheard, and to say the user's `meaning`. No newer text stops this one: what the
+        user wrote must not get lost because they typed on."""
+        text, src, tgt, meaning, out, said, sid, lid = (
+            str(fix.get(k) or "").strip() for k in ("text", "src", "tgt", "meaning", "translation", "said", "sid", "line"))
+        with self._its_turn((sid, lid) if lid else (tgt, text)):
+            note, line = "", self._records.line(sid, lid)
+            if line:
+                was = line.shown, line.dst
+                text = line.shown  # the page may not know yet what the one before this made of it
+                said = said if said != text else ""
+            known = None if meaning else self._corrections.find(said, tgt)
+            if src == tgt:  # nothing was translated: only the heard words can be wrong
+                out = said or text
+            elif not out and known:
+                out = known["out"]
+            elif not out:
+                got = self._ask_engines(
+                    said or text, src, tgt, self._around(sid, lid) if sid else self._settings.get("textContext"), self._corrections.but(text, tgt),
+                    so_far=self._words(type="line-words", sid=sid, id=lid) if sid else self._words(type="words", ask=fix.get("ask")), meaning=meaning)
+                if "error" in got:
+                    return got
+                out, note = got["text"], got["note"]
+            self._corrections.keep(src, tgt, text, out, meaning, said, line.src if line and line.src != text else "")
+            self._history.correct(tgt, said or text, out)
+            if line:
+                if said:
+                    line.fixes = [LineFix(from_=line.src, to=said, user=True)]
+                    self._records.set_fixes(sid, lid, line.fixes)
+                if src != tgt:
+                    line.dst = out
+                self._records.replace(sid, line)
+                self._records.flush()  # now, not 1.5 s later
+                if (live := self._live) and live.sid == sid:
+                    live.corrected(was, (line.shown, line.dst))
+            return {"text": out, "note": note}
+
+    @contextmanager
+    def _its_turn(self, about: tuple):
+        """One correction at a time for the same line or text: a second one goes on from what the first leaves."""
+        self._unfinished.append(about)
+        try:
+            with self._turns.setdefault(about, threading.Lock()):
+                yield
+        finally:
+            self._unfinished.remove(about)
+
+    def _closing(self) -> bool | None:
+        """The window is closing; False: not yet. This is its own thread, so nothing here waits for one that has
+        something to finish: that one tells the page about it, and the page only hears it through this thread."""
+        if (self._live or self._unfinished) and not self._engines.closing:
+            self._engines.closing = True
+            threading.Thread(target=self._leave, daemon=True).start()
+            return False
+        self._engines.closing = True
+        self._records.flush()
+        self._engines.close()
+        bar = self._windows.pop("overlay", None)
+        if bar:
+            bar.destroy()
+
+    def _leave(self) -> None:
+        """Unseen, the last lines heard and the user's last correction still get to the disk."""
+        try:
+            for w in list(self._windows.values()):
+                w.hide()
+            self.stop_live()
+            until = time.monotonic() + FINISHING
+            while self._unfinished and time.monotonic() < until:
+                time.sleep(0.02)
+        except Exception:
+            log("leaving failed: " + traceback.format_exc())
+        self._windows["main"].destroy()
+
+    def _around(self, sid: str, lid: str) -> str:
+        """What a line of a record is about, for translating it again: the topic, and the lines said before it."""
+        before = [l.shown for l in takewhile(lambda l: l.id != lid, self._records.lines(sid))][-6:]
+        return "\n".join(c for c in (self._settings.get("liveTopic"), before and "Said just before: " + " ".join(before)) if c)
+
+    def corrections(self) -> list:
+        return self._corrections.items
+
+    def delete_correction(self, cid: str) -> bool:
+        self._corrections.delete(cid)
+        return True
+
+    def restore_correction(self, fix: dict) -> bool:
+        self._corrections.restore(fix)
+        return True
 
     def clear_history(self) -> bool:
         self._history.clear()
@@ -422,7 +552,8 @@ class Api:
             from .live import LiveSession
             self._live = LiveSession(self._engines.recognizer, self._engines.translator, self._records, source, src, tgt,
                                     self._live_event, wav_path=path, wav_speed=1.0, reasoner=self._engines.reasoner,
-                                    hints=self._hints, candidates=self._settings.get("liveLangs"), style=self._style)
+                                    hints=self._hints, candidates=self._settings.get("liveLangs"), style=self._style,
+                                    corrections=self._corrections)
             try:
                 sid = self._live.start()
             except Exception as e:
@@ -456,7 +587,11 @@ class Api:
     def stop_live(self) -> dict:
         live, self._live = self._live, None
         if live:
-            live.stop()
+            self._unfinished.append(live)
+            try:
+                live.stop()
+            finally:
+                self._unfinished.remove(live)
             threading.Thread(target=self._engines.rest, daemon=True).start()
             log(f"live stopped {live.sid} lines={live.lines}")
             return {"sid": live.sid, "lines": live.lines}
@@ -512,11 +647,11 @@ class Api:
                     count += 1
                     line = TranscriptLine(id=f"h1-{count}", t=round(s.start, 2), speaker="them", src=text, dst=None,
                                           srcLang=lang, dstLang=tgt)
-                    note = interpret(line, rs, tr, recent, self._hints(), log, beam=4, style=self._style())
+                    note = interpret(line, rs, tr, recent, self._hints(), log, beam=4, style=self._style(), corrections=self._corrections)
                     self._records.append(sid, line)
                     self._emit({"type": "line", "sid": sid, "id": line.id, "t": line.t, "src": line.shown, "dst": line.dst,
                                 "srcLang": lang, "dstLang": tgt, "note": note,
-                                "fixes": [[f.from_, f.to] for f in line.fixes or []]})
+                                "fixes": [[f.from_, f.to] for f in line.fixes or []], **self._corrections.mark(line)})
                     self._emit({"type": "file-progress", "value": min(1.0, s.end / total)})
             self._emit({"type": "file-progress", "value": 1.0})
         except Exception as e:
@@ -543,7 +678,7 @@ class Api:
             out.append({"id": s.id, "title": self._title(s), "startedAt": s.startedAt.isoformat(),
                         "seconds": round(s.duration), "lines": len(s.lines),
                         "langs": sorted({l.srcLang for l in s.lines if l.srcLang}),
-                        "preview": (first.dst or first.src) if first else ""})
+                        "preview": (first.dst or first.shown) if first else ""})
         return out
 
     def session(self, sid: str) -> dict:
@@ -551,8 +686,8 @@ class Api:
         if not s:
             return {"error": "Rekaman tidak ditemukan."}
         return {"id": s.id, "title": self._title(s), "startedAt": s.startedAt.isoformat(),
-                "lines": [{"t": l.t, "src": l.shown, "dst": l.dst, "srcLang": l.srcLang, "dstLang": l.dstLang}
-                          for l in self._records.lines(sid)]}
+                "lines": [{"id": l.id, "t": l.t, "src": l.shown, "dst": l.dst, "srcLang": l.srcLang, "dstLang": l.dstLang,
+                           **self._corrections.mark(l)} for l in self._records.lines(sid)]}
 
     def delete_session(self, sid: str) -> bool:
         """Only from the record's own Delete button, after the page asked."""
@@ -683,14 +818,30 @@ def _place_at_bottom(window) -> None:
     user32.SetWindowPos(wintypes.HWND(hwnd), wintypes.HWND(-1), x, y, 0, 0, 0x0001 | 0x0010)
 
 
-def _first_instance() -> bool:
+def _on_screen() -> bool:
+    import ctypes
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = ctypes.c_void_p
+    return bool(user32.IsWindowVisible(ctypes.c_void_p(user32.FindWindowW(None, "Senada"))))
+
+
+def _first_instance(name: str = "Local\\SenadaSingleInstance") -> bool:
     """One Senada at a time: a second copy loads the models onto the GPU again, and two of them
-    overflowing 6 GB of video memory made each sentence take 35 s instead of 0.3 s in testing."""
+    overflowing 6 GB of video memory made each sentence take 35 s instead of 0.3 s in testing.
+    One that was closed and is still saving has no window to look for: this one opens once it is done."""
     import ctypes
     kernel32 = ctypes.windll.kernel32
     kernel32.CreateMutexW.restype = ctypes.c_void_p
-    _first_instance.handle = kernel32.CreateMutexW(None, False, "Local\\SenadaSingleInstance")
-    return kernel32.GetLastError() != 183  # ERROR_ALREADY_EXISTS
+    until = time.monotonic() + FINISHING
+    while True:
+        handle = kernel32.CreateMutexW(None, False, name)
+        if kernel32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+            _first_instance.handle = handle
+            return True
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        if _on_screen() or time.monotonic() > until:
+            return False
+        time.sleep(0.1)
 
 
 def _own_taskbar_button() -> None:
@@ -769,15 +920,7 @@ def main() -> None:
         if api._settings.get("overlay"):
             api.overlay(True)
 
-    def closing():
-        api._engines.closing = True
-        api.stop_live()
-        api._engines.close()
-        bar = api._windows.pop("overlay", None)
-        if bar:
-            bar.destroy()
-
-    main_window.events.closing += closing
+    main_window.events.closing += api._closing
     main_window.events.shown += lambda: _mark_window(main_window)
     storage = os.path.join(paths.data(), "webview")
     _fresh_ui(storage)

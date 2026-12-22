@@ -14,6 +14,19 @@ const LOCALE = { id: 'id-ID', en: 'en-US', ko: 'ko-KR' }[UI_LANG];
 
 const WORDS = {
   en: {
+    // correcting a translation
+    'Koreksi': 'Fix',
+    'Sudah dikoreksi': 'Fixed by you',
+    'Koreksi tersimpan': 'Saved fixes',
+    'Terjemahkan ulang': 'Translate again',
+    'Maksud': 'Meaning',
+    'Terjemahan': 'Translation',
+    'Dengan kata lain…': 'In other words…',
+    'Yang diucapkan': 'What was said',
+    'Maksudnya: {text}': 'Meant: {text}',
+    'Yang diucapkan: {text}': 'Said: {text}',
+    'Hapus': 'Delete',
+    'Kembalikan': 'Restore',
     // header and pages
     'Halaman': 'Pages', 'Teks': 'Text', 'Suara langsung': 'Live audio', 'Rekaman': 'Recordings', 'Model': 'Models',
     'Bahasa aplikasi': 'App language',
@@ -78,6 +91,9 @@ const WORDS = {
     // messages from Python (app.py)
     'Penerjemah belum siap. Unduh atau pilih modelnya di tab Model.': 'The translator isn\'t ready. Download or pick its model in the Models tab.',
     'Penalar tidak memberi terjemahan, dan NLLB belum siap.': 'The Reasoner gave no translation, and NLLB isn\'t ready.',
+    'Terjemahan gagal: Penalar tidak menjawab.': 'Translation failed: the Reasoner didn\'t answer.',
+    'Tanpa Penalar, maksud hanya bisa untuk satu kalimat. Tulis terjemahannya.': 'Without the Reasoner, a meaning works for one sentence only. Write the translation instead.',
+    'Koreksi gagal': 'Correction failed',
     'Sudah sedang mendengarkan.': 'Already listening.',
     'Pendengar atau penerjemah belum siap. Cek tab Model.': 'The listener or translator isn\'t ready. Check the Models tab.',
     'Rekaman tidak ditemukan.': 'Recording not found.', 'Satu unduhan sedang berjalan.': 'A download is already running.',
@@ -85,6 +101,19 @@ const WORDS = {
     'Terjemahan gagal: ': 'Translation failed: ', 'Berkas tidak bisa dibaca: ': 'The file can\'t be read: ', 'Unduhan gagal: ': 'Download failed: ',
   },
   ko: {
+    // correcting a translation
+    'Koreksi': '고치기',
+    'Sudah dikoreksi': '직접 고친 번역',
+    'Koreksi tersimpan': '고친 번역',
+    'Terjemahkan ulang': '다시 번역',
+    'Maksud': '뜻',
+    'Terjemahan': '번역',
+    'Dengan kata lain…': '다른 말로 하면…',
+    'Yang diucapkan': '실제로 한 말',
+    'Maksudnya: {text}': '뜻: {text}',
+    'Yang diucapkan: {text}': '실제로 한 말: {text}',
+    'Hapus': '삭제',
+    'Kembalikan': '되돌리기',
     'Halaman': '페이지', 'Teks': '텍스트', 'Suara langsung': '실시간 음성', 'Rekaman': '녹음', 'Model': '모델',
     'Bahasa aplikasi': '앱 언어',
     'Tukar bahasa': '언어 바꾸기', 'Teks asal': '원문', 'Ketik atau tempel teks di sini': '여기에 텍스트를 입력하거나 붙여넣으세요',
@@ -141,6 +170,9 @@ const WORDS = {
     'Tutup subtitle melayang': '떠 있는 자막 닫기',
     'Penerjemah belum siap. Unduh atau pilih modelnya di tab Model.': '번역기가 준비되지 않았습니다. 모델 탭에서 모델을 다운로드하거나 선택하세요.',
     'Penalar tidak memberi terjemahan, dan NLLB belum siap.': '추론 엔진이 번역을 내놓지 않았고 NLLB도 준비되지 않았습니다.',
+    'Terjemahan gagal: Penalar tidak menjawab.': '번역 실패: 추론 엔진이 답하지 않았습니다.',
+    'Tanpa Penalar, maksud hanya bisa untuk satu kalimat. Tulis terjemahannya.': '추론 엔진 없이는 한 문장만 뜻으로 고칠 수 있습니다. 번역을 직접 써 주세요.',
+    'Koreksi gagal': '교정 실패',
     'Sudah sedang mendengarkan.': '이미 듣고 있습니다.',
     'Pendengar atau penerjemah belum siap. Cek tab Model.': '음성 인식 또는 번역기가 준비되지 않았습니다. 모델 탭을 확인하세요.',
     'Rekaman tidak ditemukan.': '녹음을 찾을 수 없습니다.', 'Satu unduhan sedang berjalan.': '다른 다운로드가 진행 중입니다.',

@@ -35,6 +35,20 @@ class Replies(unittest.TestCase):
         self.assertEqual(reason.parse_reply('{"translation": "x", "note": null}')["note"], "")
 
 
+class HalfReplies(unittest.TestCase):
+    """What the page shows while Penalar is still writing: the translation so far, never the JSON around it."""
+
+    def test_only_the_translation_and_only_once_it_starts(self):
+        for reply, words in (('', ""), ('{\n  "trans', ""), ('{\n  "translation": "', ""), ('{"translation": "Sorry for the la', "Sorry for the la"),
+                             ('{"translation": "Done.", "note": "a polite', "Done."), ('{"translation": "Done.", "fixes": [{"from": "x', "Done.")):
+            self.assertEqual(reason.written(reply), words)
+
+    def test_escapes_are_read_and_half_ones_wait(self):
+        for reply, words in ((r'{"translation": "He said \"ok\" and', 'He said "ok" and'), ('{"translation": "a\\', "a"), (r'{"translation": "a\u00e', "a"),
+                             (r'{"translation": "a\u00e9', "a\u00e9"), (r'{"translation": "one\ntwo', "one\ntwo"), (r'{"translation": "C:\\', "C:\\")):
+            self.assertEqual(reason.written(reply), words)
+
+
 class Fixes(unittest.TestCase):
     def test_similar_spelling_with_confidence_is_taken(self):
         self.assertTrue(reason.take_fix("Coevisien", "Koefisien", 0.9, []))
@@ -133,7 +147,7 @@ class FakeReasoner:
     def __init__(self, line=None, fail=False):
         self.line, self.fail, self.seen = line, fail, []
 
-    def translate_line(self, text, src, tgt, recent, topic, words, unsure=False, style="casual"):
+    def translate_line(self, text, src, tgt, recent, topic, words, unsure=False, style="casual", **k):
         self.unsure, self.style = unsure, style
         self.seen.append((text, list(recent), topic, words))
         if self.fail:
