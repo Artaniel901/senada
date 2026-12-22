@@ -11,7 +11,8 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("SENADA_HOME", tempfile.mkdtemp(prefix="senada-test-"))
+_home = tempfile.TemporaryDirectory(prefix="senada-test-", ignore_cleanup_errors=True)  # gone again when Python ends
+os.environ.setdefault("SENADA_HOME", _home.name)
 
 from senada import app, detect, reason  # noqa: E402
 

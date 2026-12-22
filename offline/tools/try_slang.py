@@ -12,7 +12,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("SENADA_HOME", tempfile.mkdtemp(prefix="senada-try-"))
+_home = tempfile.TemporaryDirectory(prefix="senada-try-", ignore_cleanup_errors=True)  # gone again when Python ends
+os.environ.setdefault("SENADA_HOME", _home.name)
 
 from senada import catalog  # noqa: E402
 from senada.app import Api  # noqa: E402

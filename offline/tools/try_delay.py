@@ -20,7 +20,8 @@ import time
 import wave
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("SENADA_HOME", tempfile.mkdtemp(prefix="senada-delay-"))
+_home = tempfile.TemporaryDirectory(prefix="senada-delay-", ignore_cleanup_errors=True)  # gone again when Python ends
+os.environ.setdefault("SENADA_HOME", _home.name)
 
 from senada import catalog, live, paths  # noqa: E402
 

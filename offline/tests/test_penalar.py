@@ -6,9 +6,11 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ.setdefault("SENADA_HOME", tempfile.mkdtemp(prefix="senada-test-"))
+_home = tempfile.TemporaryDirectory(prefix="senada-test-", ignore_cleanup_errors=True)  # gone again when Python ends
+os.environ.setdefault("SENADA_HOME", _home.name)
 
 from senada import catalog, export, reason  # noqa: E402
 from senada.core import TranscriptLine  # noqa: E402
@@ -259,11 +261,8 @@ class PenalarCatalog(unittest.TestCase):
 
     def test_model_needs_the_runtime_too(self):
         # Under the test home there is no runtime, so no Penalar model counts as installed.
-        os.environ["SENADA_MODELS"] = tempfile.mkdtemp(prefix="senada-models-")
-        try:
+        with mock.patch.dict(os.environ, {"SENADA_MODELS": os.environ["SENADA_HOME"]}):
             self.assertFalse(catalog.installed("gemma4-e2b"))
-        finally:
-            del os.environ["SENADA_MODELS"]
 
 
 if __name__ == "__main__":
