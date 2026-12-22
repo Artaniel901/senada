@@ -42,8 +42,8 @@ itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk
   - Teks yang tidak mungkin ucapan (huruf berulang, aksara yang salah) dibuang. Kalimat yang
     pendengarnya ragu ditandai, dan Penalar tidak mengarang makna untuknya; kalau sama sekali tidak
     jelas, terjemahannya "…" dengan catatan.
-  - Dengan GPU NVIDIA, pakai **Pendengar · Akurat** (Whisper large-v3 turbo). Di GPU 6 GB ia muat
-    bersama Penalar · Kualitas (puncak sekitar 5,5 GB).
+  - Dengan GPU NVIDIA, pakai **Pendengar · Akurat** (Whisper large-v3 turbo). Di GPU 6 GB ia bergantian
+    dengan Penalar · Kualitas (lihat bagian Model).
 - **Subtitle melayang**: bilah subtitle yang selalu di atas jendela lain. Bisa diseret dan
   ukuran hurufnya bisa diatur.
 - **Berkas rekaman**: menerjemahkan audio atau video (mp3, m4a, wav, mp4, mkv, …).
@@ -61,7 +61,7 @@ itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk
    Whisper small (490 MB).
 5. Kalau ada kartu NVIDIA, tekan **Aktifkan GPU** (cuBLAS, unduhan 553 MB). Dengan GPU satu
    kalimat selesai di bawah 1 detik. Tanpa GPU sekitar 4–6 detik.
-6. Untuk terjemahan yang paham maksud, unduh **Penalar · Kualitas** (4,7 GB). Mesinnya (llama.cpp,
+6. Untuk terjemahan yang paham maksud, unduh **Penalar · Kualitas** (4,8 GB). Mesinnya (llama.cpp,
    39 MB) ikut terunduh. Penalar memakai GPU lewat Vulkan, jadi kartu AMD dan Intel juga bisa.
 
 Model, pengaturan, riwayat dan rekaman tersimpan di folder ini: `models/` dan `data/`.
@@ -75,16 +75,34 @@ Model, pengaturan, riwayat dan rekaman tersimpan di folder ini: `models/` dan `d
 | Pendengar · Seimbang (bawaan) | Whisper small | 490 MB | MIT |
 | Pendengar · Ringan | Whisper base | 150 MB | MIT |
 | Pendengar · Akurat | Whisper large-v3 turbo | 1,6 GB | MIT |
-| Penalar · Kualitas (bawaan) | Gemma 4 E4B, GGUF Q4_K_M | 4,7 GB | Apache-2.0 |
-| Penalar · Ringan | Gemma 4 E2B, GGUF Q4_K_M | 3,0 GB | Apache-2.0 |
+| Penalar · Kualitas (bawaan) | Gemma 4 E4B, GGUF Q4_K_M | 4,8 GB | Apache-2.0 |
+| Penalar · Ringan | Gemma 4 E2B, GGUF Q4_K_M | 3,1 GB | Apache-2.0 |
 
 Mesin Penalar adalah `llama-server` dari llama.cpp (MIT), build b12721 versi Vulkan, dicek dengan
 SHA-256. Ia hanya mendengarkan di 127.0.0.1 dengan kunci acak, dan ikut mati kalau aplikasi ditutup.
 
+Bersama Penalar ikut terunduh model kecil dari Google (`mtp-gemma-4-….gguf`, hampir 100 MB) yang menebak
+dua kata berikutnya. Penalar tetap menentukan setiap kata, tapi memeriksa tebakan lebih cepat daripada
+menulis sendiri: dari 47 menjadi 80 token per detik di RTX 4050 Laptop. Pemasangan lama tanpa berkas itu
+tetap jalan; untuk memakainya, taruh berkasnya di folder modelnya (`models/gemma4-e4b/`).
+
 Dengan Penalar menyala, NLLB pindah ke CPU. Ia tetap menerjemahkan bahasa yang kurang dikuasai Gemma
 (bahasa daerah, bahasa Arab sehari-hari, banyak bahasa Afrika; daftarnya `PENALAR` di `reason.py`,
-98 bahasa) dan menjadi cadangan kalau Penalar gagal. Di GPU 6 GB, Whisper dan Gemma 4 E4B bersama
-memakai sekitar 5,4 GB.
+98 bahasa) dan menjadi cadangan kalau Penalar gagal.
+
+Di GPU 6 GB, Whisper turbo, Gemma 4 E4B dan jendela program lain tidak muat sekaligus. Windows lalu
+memindahkan sebagian Penalar ke RAM, dan kecepatannya jatuh dari 45 ke 5 token per detik. Karena itu
+keduanya bergantian (`Engines` di `app.py`):
+
+- Selama tidak ada yang didengar, Penalar memakai seluruh kartu dan Whisper menunggu di RAM. Kalau
+  sisa memori kartunya di bawah 1,3 GB waktu aplikasi dibuka, Whisper baru dimuat saat pertama kali
+  mendengarkan: memuatnya lebih awal menggusur sebagian Penalar selama Anda mengetik.
+- Begitu Suara langsung atau Berkas rekaman mulai, Whisper masuk ke kartu dan Penalar dimuat ulang
+  sebanyak yang masih muat (16–28 token per detik). Ini perlu 7–10 detik, atau sekitar 13 detik kalau
+  Whisper harus dimuat dulu; kalimat yang terdengar sebelum itu diterjemahkan NLLB.
+- Setelah selesai, Penalar memakai seluruh kartu lagi.
+
+Kalau kartunya cukup besar untuk keduanya, tidak ada yang dipindahkan.
 
 GPU tidak wajib. Tanpa kartu grafis semuanya jalan di prosesor: teks dengan NLLB tetap cepat, suara
 langsung tertinggal beberapa detik, dan Penalar sebaiknya memakai **Ringan** (E2B) dengan RAM minimal
@@ -130,7 +148,8 @@ Yang baru ada di `senada/`:
 - `tools/try_delay.py [--penalar] [--laptop] <folder-fleurs/id_id> <tujuan>` memutar klip FLEURS
   bersambung secepat orang bicara lewat alur Suara langsung, lalu mengukur berapa detik setelah kalimat
   selesai kata-katanya muncul, kapan terjemahannya jadi, dan persentase kata yang salah. `--laptop`
-  meniru suara pelan di mikrofon laptop; `--fast` hanya untuk persentase kata salah.
+  meniru suara pelan di mikrofon laptop; `--fast` hanya untuk persentase kata salah. Modelnya dimuat dan
+  berbagi GPU seperti di aplikasi.
 - `tools/make_icon.py` menggambar ulang `senada.ico` dari `ui/senada.svg` (butuh Chrome atau Edge).
 - `SENADA_HOME` memindahkan folder `data/`, misalnya untuk uji.
 - `SENADA_MODELS` memindahkan folder `models/`.
@@ -158,5 +177,5 @@ Komponen Sakuga ada di `ui/vendor/sakuga/` dan tidak diubah. Gayanya hanya diatu
 - Ketepatan istilah teknis tergantung model pendengar. Whisper small kadang salah mendengar
   ("koevisien"). Penalar membetulkan sebagian besar, apalagi kalau istilahnya ada di daftar
   **Istilah dan nama**; untuk rapat yang sangat teknis, pakai juga Pendengar · Akurat.
-- Penalar menambah 1–2,5 detik per kalimat di suara langsung: kalimat yang terdengar muncul dulu,
-  terjemahannya menyusul. Tanpa GPU, Penalar jauh lebih lambat; matikan saja di tab Model.
+- Penalar menambah sekitar 2 detik per kalimat di suara langsung, atau 4 detik kalau program lain juga
+  banyak memakai GPU 6 GB: kalimat yang terdengar muncul dulu, terjemahannya menyusul. Tanpa GPU, Penalar jauh lebih lambat; matikan saja di tab Model.

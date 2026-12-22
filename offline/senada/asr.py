@@ -19,28 +19,56 @@ class Heard:
 
 
 class Recognizer:
-    def __init__(self, model_id: str | None = None, device: str = "auto"):
-        from faster_whisper import WhisperModel
-
+    def __init__(self, model_id: str | None = None, device: str = "auto", later: bool = False):
+        """`later`: one meant for the graphics card stays on the disk until the first wake() or hear() (3 s)."""
         self.model_id = model_id or catalog.DEFAULT["asr"]
         if not catalog.installed(self.model_id):
             raise FileNotFoundError(f"model {self.model_id} is not downloaded")
-        folder = catalog.folder(self.model_id)
-        self.device = "cpu"
+        self.device = "cuda" if device in ("auto", "cuda") and _card() else "cpu"
         self.model = None
-        if device in ("auto", "cuda"):
-            try:
-                import ctranslate2
-                if ctranslate2.get_cuda_device_count() > 0:
-                    model = WhisperModel(folder, device="cuda", compute_type="int8_float16")
-                    # transcribe() is lazy: read its segments so cuBLAS/cuDNN load now, not mid-meeting.
-                    list(model.transcribe(_silence(), language="en")[0])
-                    self.model, self.device = model, "cuda"
-            except Exception:
-                self.model = None
-        if self.model is None:
-            self.model = WhisperModel(folder, device="cpu", compute_type="int8", cpu_threads=threads())
         self._gate = threading.Lock()
+        if self.device == "cpu" or not later:
+            self._load()
+
+    def _load(self) -> None:
+        from faster_whisper import WhisperModel
+
+        folder = catalog.folder(self.model_id)
+        if self.device == "cuda":
+            try:
+                model = WhisperModel(folder, device="cuda", compute_type="int8_float16")
+                # transcribe() is lazy: read its segments so cuBLAS/cuDNN load now, not mid-meeting.
+                list(model.transcribe(_silence(), language="en")[0])
+                self.model = model
+                return
+            except Exception:
+                self.device = "cpu"
+        self.model = WhisperModel(folder, device="cpu", compute_type="int8", cpu_threads=threads())
+
+    @property
+    def parked(self) -> bool:
+        """Not on the card: in the computer's memory, or still on the disk."""
+        return self.model is None or not self.model.model.model_is_loaded
+
+    def park(self) -> None:
+        """Moves the weights from the graphics card into the computer's memory (0.6 s)."""
+        with self._gate:
+            if self.device == "cuda" and self.model:
+                self.model.model.unload_model(to_cpu=True)
+
+    def wake(self) -> None:
+        """Back onto the card (0.3 s) and once over silence, so the memory it works in is taken as well and
+        what the card has free afterwards is really free. hear() brings the weights back by itself."""
+        with self._gate:
+            if self.parked:
+                self._wake()
+                list(self.model.transcribe(_silence(), language="en")[0])
+
+    def _wake(self) -> None:
+        if self.model is None:
+            self._load()
+        elif self.parked:
+            self.model.model.load_model()
 
     def hear(self, pcm16, language: str | None = None, beam: int = 1, candidates=None, prompt: str = "",
              fallback: bool = True) -> Heard:
@@ -55,6 +83,7 @@ class Recognizer:
         audio = np.frombuffer(bytes(pcm16), dtype=np.int16).astype(np.float32) / 32768.0
         probability = 1.0
         with self._gate:
+            self._wake()
             if not language and candidates:
                 language, probability = self._choose(audio, candidates)
             code = languages.get(language).whisper if language else None
@@ -123,3 +152,11 @@ def _clean(text: str) -> str:
 def _silence():
     import numpy as np
     return np.zeros(16000, dtype=np.float32)
+
+
+def _card() -> bool:
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False

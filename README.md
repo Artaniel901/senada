@@ -40,10 +40,10 @@ Everything runs on your computer, using open models downloaded once from the Mod
 | --- | --- | --- |
 | Hearing | Whisper large-v3 turbo (or small / base) | 0.15 to 1.6 GB |
 | Translation | NLLB-200 1.3B (or 600M) | 0.6 to 1.4 GB |
-| Penalar, optional | Gemma 4 E4B (or E2B) through llama.cpp | 3.0 to 4.7 GB |
+| Penalar, optional | Gemma 4 E4B (or E2B) through llama.cpp | 3.1 to 4.8 GB |
 
-An NVIDIA card with 6 GB holds Whisper turbo and Gemma 4 E4B together. Without one it runs on the CPU,
-more slowly.
+On an NVIDIA card with 6 GB, Whisper turbo and Gemma 4 E4B take turns: Penalar has the card while you
+type and makes room for Whisper while Senada listens. Without a card it runs on the CPU, more slowly.
 
 ## Install
 

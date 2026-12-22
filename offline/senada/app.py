@@ -8,6 +8,7 @@ import os
 import threading
 import time
 import traceback
+from concurrent.futures import Future
 
 from . import __version__, catalog, detect, export, languages, paths, reason, slang, speech
 from .store import History, Settings
@@ -84,7 +85,15 @@ def _drive_script() -> str | None:
 class Engines:
     """Whisper, NLLB and Penalar, loaded once and swapped when Settings picks another model. With Penalar on,
     NLLB only covers the regional languages and failures, so it moves to the CPU and leaves the GPU's
-    memory to Whisper and Gemma (all three on a 6 GB card did not fit)."""
+    memory to Whisper and Gemma (all three on a 6 GB card did not fit).
+
+    Those two don't fit a 6 GB card together either: with Whisper there as well, Penalar wrote 5 tokens a
+    second instead of 45. So where room is short Penalar has the card to itself while nobody listens, and
+    listen() starts it again beside Whisper with as many layers as fit (16 to 28 tokens a second)."""
+
+    ORDER = ("llm", "mt", "asr")  # typed text first: it is the page the app opens on
+    WHISPER = 1300  # MB Whisper turbo takes on the card, with what it needs while hearing
+    SPARE = 700  # MB that must stay free with both there: Windows moves memory out before the card is quite full
 
     def __init__(self, settings: Settings, emit):
         self._settings, self.emit = settings, emit
@@ -92,6 +101,10 @@ class Engines:
         self.recognizer = None
         self.reasoner = None
         self._gate = threading.Lock()
+        self._coming: set = set()  # kinds being loaded right now
+        self._listeners = 0  # live sessions and files being heard
+        self._shared = False  # Penalar runs with fewer layers, beside Whisper
+        self.closing = False
 
     def state(self) -> dict:
         return {
@@ -103,34 +116,112 @@ class Engines:
     def reasoning_wanted(self) -> bool:
         return bool(self._settings.get("reasoning")) and catalog.installed(self._settings.get("llmModel"))
 
-    def load(self, which=("asr", "llm", "mt")) -> None:
+    def load(self, which=ORDER) -> None:
+        self._coming.update(which)
+        try:
+            with self._gate:
+                device = self._settings.get("device")
+                for kind in (k for k in self.ORDER if k in which):
+                    if kind == "llm":  # Penalar measures what is free as it starts
+                        if self._listeners:
+                            self._shared = True  # it gets what Whisper leaves of the card, and rest() the whole
+                        elif self.recognizer:
+                            self.recognizer.park()
+                        self.close()
+                        if self._settings.get("reasoning"):
+                            self._load("llm", self._settings.get("llmModel"), device)
+                        else:
+                            self.emit({"type": "engine", "kind": "llm", "state": "off"})
+                    elif kind == "mt":
+                        self.translator = None
+                        self._load("mt", self._settings.get("mtModel"), "cpu" if self.reasoning_wanted() else device)
+                    else:
+                        self.recognizer = None
+                        # Loading puts it on the card for a moment. A card without room for that pushed part of
+                        # Penalar out, and while the user typed on, that part stayed out (48 -> 14 tokens a
+                        # second). Whisper then waits for listen(), whose first words come 3 s later for it.
+                        self._load("asr", self._settings.get("asrModel"), device,
+                                   later=not self._listeners and self._less_free_than(self.WHISPER))
+                        self._tidy()
+                    self._coming.discard(kind)
+        finally:
+            self._coming.difference_update(which)
+
+    def wait(self, kind: str, limit: float = 180.0) -> None:
+        """Until `kind` has loaded or failed, if it is on its way. Without this, whatever was asked in the
+        first seconds after the start was told to go and download a model."""
+        until = time.monotonic() + limit
+        while kind in self._coming and time.monotonic() < until:
+            time.sleep(0.05)
+
+    def _less_free_than(self, need: int) -> bool:
+        """Whether Penalar is on a card that Whisper uses too (or is about to), with less than `need` MB free."""
+        rec, rs = self.recognizer, self.reasoner
+        if (rec and rec.device != "cuda") or not rs or rs.device != "gpu":
+            return False
+        free = catalog.gpu_free_mb()
+        return free is not None and free < need
+
+    def _tidy(self) -> None:
+        """Nobody listens: Whisper leaves the card unless there is plenty of room. Were it to stay on a card
+        that is just big enough, the next video opened would push part of Penalar out."""
+        if self.recognizer and not self._listeners and self._less_free_than(self.SPARE + self.WHISPER):
+            self.recognizer.park()
+
+    def listen(self) -> None:
+        """Someone starts listening: Whisper comes onto the card, and Penalar makes room when both don't fit.
+        That takes it some seconds, during which NLLB translates what is heard."""
+        self._listeners += 1
         with self._gate:
-            device = self._settings.get("device")
-            if "asr" in which:
-                self.recognizer = None
-                self._load("asr", self._settings.get("asrModel"), device)
-            if "llm" in which:
-                old, self.reasoner = self.reasoner, None
-                if old:
-                    old.close()
-                if self._settings.get("reasoning"):
-                    self._load("llm", self._settings.get("llmModel"), device)
-                else:
-                    self.emit({"type": "engine", "kind": "llm", "state": "off"})
-            if "mt" in which:
-                self.translator = None
-                self._load("mt", self._settings.get("mtModel"), "cpu" if self.reasoning_wanted() else device)
+            if not self.recognizer:
+                return
+            need = self.SPARE + (self.WHISPER if self.recognizer.parked else 0)
+            if self._shared or not self._less_free_than(need):
+                self.recognizer.wake()
+                return
+            self._shared = True
+            self._restart_penalar(self.recognizer.wake)
+
+    def rest(self) -> None:
+        """Done listening: Penalar gets the whole card back."""
+        self._listeners -= 1
+        with self._gate:
+            if self.closing or self._listeners:
+                return
+            if self._shared:
+                self._shared = False
+                self._restart_penalar(self.recognizer.park if self.recognizer else lambda: None)
+            else:
+                self._tidy()
+
+    def _restart_penalar(self, once_gone) -> None:
+        """Penalar starts again with the layers that fit then. `once_gone` runs in between: Whisper moves
+        while Penalar is off the card, or the two of them would overflow it."""
+        self._coming.add("llm")
+        try:
+            self.close()
+            try:
+                once_gone()
+            except Exception:  # Penalar must come back all the same
+                log("whisper did not move: " + traceback.format_exc())
+            if self._settings.get("reasoning"):
+                self._load("llm", self._settings.get("llmModel"), self._settings.get("device"), quiet=True)
+        finally:
+            self._coming.discard("llm")
 
     def close(self) -> None:
-        if self.reasoner:
-            self.reasoner.close()
-            self.reasoner = None
+        old, self.reasoner = self.reasoner, None
+        if old:
+            old.close()
 
-    def _load(self, kind: str, model_id: str, device: str) -> None:
+    def _load(self, kind: str, model_id: str, device: str, quiet: bool = False, later: bool = False) -> None:
+        """`quiet`: one that was here a moment ago comes back, and the page isn't told (it would hide Penalar's
+        controls meanwhile). `later`: Whisper stays on the disk until someone listens."""
         if not catalog.installed(model_id):
             self.emit({"type": "engine", "kind": kind, "state": "missing", "model": model_id})
             return
-        self.emit({"type": "engine", "kind": kind, "state": "loading", "model": model_id})
+        if not quiet:
+            self.emit({"type": "engine", "kind": kind, "state": "loading", "model": model_id})
         t = time.time()
         try:
             if kind == "mt":
@@ -139,13 +230,13 @@ class Engines:
                 got = self.translator
             elif kind == "asr":
                 from .asr import Recognizer
-                self.recognizer = Recognizer(model_id, device)
+                self.recognizer = Recognizer(model_id, device, later)
                 got = self.recognizer
             else:
                 from .reason import Reasoner
-                self.reasoner = Reasoner(model_id, device, log)
+                self.reasoner = Reasoner(model_id, device, log, tried=quiet)
                 got = self.reasoner
-            log(f"{kind} {model_id} on {got.device} in {time.time() - t:.1f}s")
+            log(f"{kind} {model_id} on {got.device} in {time.time() - t:.1f}s" + (", loads once someone listens" if later else ""))
             self.emit({"type": "engine", "kind": kind, "state": "ready", "model": model_id, "device": got.device})
         except Exception as e:
             log(f"{kind} {model_id} failed: {traceback.format_exc()}")
@@ -162,6 +253,8 @@ class Api:
         self._records = SessionStore()
         self._engines = Engines(self._settings, self._emit)
         self._live = None
+        self._starting = threading.Lock()
+        self._asked: Future | None = None  # the newest text to translate, and its answer once there
         self._windows: dict = {}
         self._download_cancel = threading.Event()
         self._downloading: str | None = None
@@ -227,6 +320,22 @@ class Api:
         return detect.detect(text)
 
     def translate(self, text: str, src: str, tgt: str, remember: bool = True, deep: bool = False) -> dict:
+        """One text at a time: a newer one (the user typed on) stops the one before it. Left running, four
+        pauses while typing made the last sentence wait for all four. The older call returns the newer
+        answer, never nothing: the page may have asked the same thing twice."""
+        mine = self._asked = Future()
+        try:
+            try:
+                got = self._translate(text, src, tgt, remember, deep, lambda: self._asked is mine)
+            except reason.Superseded:
+                got = self._asked.result(300)
+        except Exception as e:
+            mine.set_exception(e)
+            raise
+        mine.set_result(got)
+        return got
+
+    def _translate(self, text: str, src: str, tgt: str, remember: bool, deep: bool, wanted) -> dict:
         """Penalar when it is on and knows both languages, NLLB otherwise (and when Penalar gives nothing
         usable). `deep` lets Penalar think first: the Translate button with Pikir lebih dalam, never typing."""
         guessed = None
@@ -237,20 +346,33 @@ class Api:
             # Nothing to translate: no engine needed (one still loading must not turn this into an error).
             return {"text": text, "note": "", "src": src, "guessed": guessed, "ms": 0, "device": None,
                     "engine": "none", "deep": False}
-        rs, tr = self._engines.reasoner, self._engines.translator
+        handled = reason.handles(src, tgt)
+        if handled:
+            self._engines.wait("llm")
+        rs = self._engines.reasoner
+        if rs is None or not handled:
+            self._engines.wait("mt")
+        tr = self._engines.translator
         if rs is None and tr is None:
             return {"error": "Penerjemah belum siap. Unduh atau pilih modelnya di tab Model."}
         t = time.time()
         out, note, engine, device = None, "", "nllb", None
-        if rs is not None and src != tgt and reason.handles(src, tgt):
+        while rs is not None and handled:
             try:
                 got = rs.translate_text(text, src, tgt, self._settings.get("textContext"), self._settings.get("words"), deep,
-                                        style=self._style())
+                                        style=self._style(), wanted=wanted)
                 if got:
                     out, note = got
                     engine, device = "penalar", rs.device
+                break
+            except reason.Superseded:
+                raise
             except Exception:
                 log("penalar text failed: " + traceback.format_exc())
+                self._engines.wait("llm")
+                if self._engines.reasoner is rs:
+                    break
+                rs = self._engines.reasoner  # the one asked left for a listening session: ask its successor
         if out is None:
             if tr is None:
                 return {"error": "Penalar tidak memberi terjemahan, dan NLLB belum siap."}
@@ -276,21 +398,28 @@ class Api:
     # Live ------------------------------------------------------------------------------------
 
     def start_live(self, source: str, src: str, tgt: str, path: str | None = None) -> dict:
-        if self._live:
-            return {"error": "Sudah sedang mendengarkan."}
-        if not self._engines.recognizer or not (self._engines.translator or self._engines.reasoner):
-            return {"error": "Pendengar atau penerjemah belum siap. Cek tab Model."}
-        from .live import LiveSession
-        self._live = LiveSession(self._engines.recognizer, self._engines.translator, self._records, source, src, tgt,
-                                self._live_event, wav_path=path, wav_speed=1.0, reasoner=self._engines.reasoner,
-                                hints=self._hints, candidates=self._settings.get("liveLangs"), style=self._style)
-        try:
-            sid = self._live.start()
-        except Exception as e:
-            self._live = None
-            return {"error": str(e)}
+        with self._starting:  # pressed twice while Whisper was still loading
+            if self._live:
+                return {"error": "Sudah sedang mendengarkan."}
+            self._engines.wait("asr")
+            if not self._engines.recognizer or not (self._engines.translator or self._engines.reasoner):
+                return {"error": "Pendengar atau penerjemah belum siap. Cek tab Model."}
+            from .live import LiveSession
+            self._live = LiveSession(self._engines.recognizer, self._engines.translator, self._records, source, src, tgt,
+                                    self._live_event, wav_path=path, wav_speed=1.0, reasoner=self._engines.reasoner,
+                                    hints=self._hints, candidates=self._settings.get("liveLangs"), style=self._style)
+            try:
+                sid = self._live.start()
+            except Exception as e:
+                self._live = None
+                return {"error": str(e)}
+            threading.Thread(target=self._make_room, args=(self._live,), daemon=True).start()
         log(f"live started {source} {src}->{tgt} {sid}")
         return {"sid": sid}
+
+    def _make_room(self, live) -> None:
+        self._engines.listen()
+        live.reasoner = self._engines.reasoner  # read per line, so the next one already goes to it
 
     def _hints(self) -> tuple[str, str]:
         """The meeting's topic and the word list, read per line so edits apply mid-meeting."""
@@ -313,6 +442,7 @@ class Api:
         live, self._live = self._live, None
         if live:
             live.stop()
+            threading.Thread(target=self._engines.rest, daemon=True).start()
             log(f"live stopped {live.sid} lines={live.lines}")
             return {"sid": live.sid, "lines": live.lines}
         return {}
@@ -325,6 +455,7 @@ class Api:
     def translate_file(self, src: str, tgt: str) -> dict:
         """Picks an audio or video file and translates it whole (Whisper reads any format through FFmpeg)."""
         import webview
+        self._engines.wait("asr")
         if not self._engines.recognizer or not (self._engines.translator or self._engines.reasoner):
             return {"error": "Pendengar atau penerjemah belum siap. Cek tab Model."}
         picked = self._windows["main"].create_file_dialog(
@@ -338,8 +469,6 @@ class Api:
     def _transcribe_file(self, path: str, src: str, tgt: str) -> None:
         from .core import TranscriptLine
         from .live import interpret
-        rec = self._engines.recognizer
-        tr, rs = self._engines.translator, self._engines.reasoner
         recent: list = []
         session = self._records.begin()
         sid = session.id
@@ -347,6 +476,8 @@ class Api:
         self._emit({"type": "started", "sid": sid, "source": "file", "name": os.path.basename(path)})
         count = 0
         try:
+            self._engines.listen()
+            rec, tr, rs = self._engines.recognizer, self._engines.translator, self._engines.reasoner
             from faster_whisper import decode_audio
             audio = decode_audio(path, sampling_rate=16000)
             with rec._gate:
@@ -379,6 +510,7 @@ class Api:
         finally:
             self._records.end(sid)
             self._emit({"type": "stopped", "sid": sid, "lines": count})
+            self._engines.rest()
 
     # Records -------------------------------------------------------------------------------
 
@@ -477,7 +609,7 @@ class Api:
 
     def remove_model(self, model_id: str) -> dict:
         in_use = model_id in (self._settings.get("mtModel"), self._settings.get("asrModel"))
-        if model_id == self._settings.get("llmModel") and self._engines.reasoner:
+        if model_id == self._settings.get("llmModel") and (self._engines.reasoner or "llm" in self._engines._coming):
             in_use = True
         if in_use:
             return {"error": "Model ini sedang dipakai. Pilih model lain dulu."}
@@ -623,6 +755,7 @@ def main() -> None:
             api.overlay(True)
 
     def closing():
+        api._engines.closing = True
         api.stop_live()
         api._engines.close()
         bar = api._windows.pop("overlay", None)

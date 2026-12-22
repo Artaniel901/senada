@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import urllib.request
 from dataclasses import dataclass
 
@@ -29,6 +30,7 @@ class Model:
     files: tuple
     size_mb: int
     license: str
+    extra: tuple = ()  # downloaded along, but the model is whole without
 
 
 MODELS = [
@@ -42,11 +44,12 @@ MODELS = [
           ("config.json", "model.bin", "tokenizer.json", "vocabulary.txt"), 150, "MIT"),
     Model("whisper-turbo", "asr", "Pendengar · Akurat", "Whisper large-v3 turbo", "deepdml/faster-whisper-large-v3-turbo-ct2",
           ("config.json", "model.bin", "preprocessor_config.json", "tokenizer.json", "vocabulary.json"), 1620, "MIT"),
-    # Penalar: Gemma 4 (Google, Apache-2.0) in unsloth's 4-bit GGUF, for llama.cpp.
+    # Penalar: Gemma 4 (Google, Apache-2.0) in unsloth's 4-bit GGUF, for llama.cpp. The extra file is Google's
+    # small companion that guesses the next words (reason.companion).
     Model("gemma4-e4b", "llm", "Penalar · Kualitas", "Gemma 4 E4B, paham konteks, idiom dan maksud", "unsloth/gemma-4-E4B-it-GGUF",
-          ("gemma-4-E4B-it-Q4_K_M.gguf",), 4746, "Apache-2.0"),
+          ("gemma-4-E4B-it-Q4_K_M.gguf",), 4840, "Apache-2.0", ("mtp-gemma-4-E4B-it.gguf",)),
     Model("gemma4-e2b", "llm", "Penalar · Ringan", "Gemma 4 E2B, lebih kecil dan cepat", "unsloth/gemma-4-E2B-it-GGUF",
-          ("gemma-4-E2B-it-Q4_K_M.gguf",), 2962, "Apache-2.0"),
+          ("gemma-4-E2B-it-Q4_K_M.gguf",), 3055, "Apache-2.0", ("mtp-gemma-4-E2B-it.gguf",)),
 ]
 BY_ID = {m.id: m for m in MODELS}
 DEFAULT = {"mt": "nllb-1.3b", "asr": "whisper-small", "llm": "gemma4-e4b"}
@@ -101,6 +104,16 @@ def has_nvidia() -> bool:
         return ctranslate2.get_cuda_device_count() > 0
     except Exception:
         return False
+
+
+def gpu_free_mb() -> int | None:
+    """Memory free on the NVIDIA card right now, in MB; None unless there is exactly one such card to ask."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True,
+                             text=True, timeout=10, creationflags=0x08000000).stdout.split()
+        return int(out[0]) if len(out) == 1 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def download_gpu(progress=None, cancelled=lambda: False) -> None:
@@ -237,11 +250,13 @@ def download(model_id: str, progress=None, cancelled=lambda: False) -> None:
         os.remove(marker)
     listings: dict[str, dict] = {}
     plan = []
-    for repo, name in _wanted(m):
+    for repo, name in _wanted(m) + [(m.repo, f) for f in m.extra]:
         if repo not in listings:
             listings[repo] = _listing(repo)
         info = listings[repo].get(name)
         if info is None:
+            if name in m.extra:
+                continue
             raise RuntimeError(f"{repo} has no {name}")
         plan.append((repo, name, int(info.get("size") or 0), (info.get("lfs") or {}).get("oid")))
     total = sum(p[2] for p in plan)

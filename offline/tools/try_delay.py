@@ -1,7 +1,8 @@
 """How long live listening takes and how much it gets wrong, the way a person meets it: FLEURS clips
 (tools/get_fleurs.py) joined into one stream with short pauses, played in real time through the live
 pipeline. For every line: how many seconds after the sentence ended its words showed up, and how many
-after that the finished line (translated or fixed). Then the word error rate over the whole stream.
+after that the finished line (translated or fixed). Then the word error rate over the whole stream, and how
+many lines each model translated. The engines load and share the graphics card as they do in the app.
 
     python -X utf8 tools/try_delay.py [--penalar] [--laptop] [--clips N] [--src id|auto] <fleurs-lang-folder> <target>
 
@@ -9,27 +10,28 @@ after that the finished line (translated or fixed). Then the word error rate ove
 hears someone at the desk; measured on this PC's Intel array: the room sits at -50 dBFS."""
 from __future__ import annotations
 
+import collections
 import os
 import re
 import sys
 import tempfile
+import threading
 import time
 import wave
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("SENADA_HOME", tempfile.mkdtemp(prefix="senada-delay-"))
 
-from senada import catalog, paths  # noqa: E402
+from senada import catalog, live, paths  # noqa: E402
 
 catalog.use_gpu_libraries()
 
 import numpy as np  # noqa: E402
 from faster_whisper.audio import decode_audio  # noqa: E402
 
-from senada.asr import Recognizer  # noqa: E402
+from senada.app import Engines  # noqa: E402
 from senada.core import Paths, SessionStore  # noqa: E402
-from senada.live import LiveSession  # noqa: E402
-from senada.translate import Translator  # noqa: E402
+from senada.store import Settings  # noqa: E402
 
 RATE = 16000
 
@@ -86,12 +88,17 @@ def main(argv: list[str]) -> int:
     wav = os.path.join(os.environ["SENADA_HOME"], "stream.wav")
     refs = stream(folder, n, laptop, wav)
     Paths.home_override = paths.data()
-    reasoner = None
-    if penalar:
-        from senada.reason import Reasoner
-        reasoner = Reasoner(catalog.DEFAULT["llm"])
-    recognizer = Recognizer("whisper-turbo")
-    translator = Translator(device="cpu" if reasoner else "auto")
+    settings = Settings()
+    settings.update({"asrModel": "whisper-turbo", "reasoning": penalar})
+    engines = Engines(settings, lambda e: None)
+    engines.load()
+    by: collections.Counter = collections.Counter()  # which model translated how many lines
+    fill_in = live.interpret
+
+    def counted(line, reasoner, *a, **k):
+        by["Penalar" if reasoner is not None and reasoner.alive else "NLLB"] += 1
+        return fill_in(line, reasoner, *a, **k)
+    live.interpret = counted
     seen: dict[str, list] = {}
     t0 = [0.0]
 
@@ -103,8 +110,9 @@ def main(argv: list[str]) -> int:
         elif e["type"] == "partial":
             looks.setdefault(e["id"], time.monotonic() - t0[0])
 
-    session = LiveSession(recognizer, translator, SessionStore(), "file", src, tgt, on_event, wav_path=wav,
-                          wav_speed=0 if fast else 1.0, reasoner=reasoner, candidates=["id", "ko", "en"])
+    session = live.LiveSession(engines.recognizer, engines.translator, SessionStore(), "file", src, tgt, on_event,
+                               wav_path=wav, wav_speed=0 if fast else 1.0, reasoner=engines.reasoner,
+                               candidates=["id", "ko", "en"])
     if not prompt:
         session._prompt = lambda lang: ""
     ends = {}
@@ -126,8 +134,14 @@ def main(argv: list[str]) -> int:
 
     def arrived(at: float) -> float:
         return next((w for s, w in fed if s >= at - 1e-6), fed[-1][1] if fed else at)
+
+    def make_room():  # as app.Api._make_room
+        engines.listen()
+        session.reasoner = engines.reasoner
+        print(f"Penalar ready beside Whisper {time.monotonic() - t0[0]:.1f}s after the start")
     t0[0] = time.monotonic()
     session.start()
+    threading.Thread(target=make_room, daemon=True).start()
     session._source._thread.join()
     session.stop(wait=120)
     if fed:
@@ -142,14 +156,14 @@ def main(argv: list[str]) -> int:
         if lid in looks:
             lead.append(end - looks[lid])  # how long before the sentence ended its first words were up
         print(f"{lid:6} +{evs[0][0] - end:5.1f}s words  +{evs[-1][0] - end:5.1f}s done  {evs[-1][1]['src']}")
-    if reasoner:
-        reasoner.close()
+    engines.close()
     med = lambda v: sorted(v)[len(v) // 2] if v else 0
     print(f"lines {len(seen)}  words shown: median {med(first):.1f}s max {max(first or [0]):.1f}s  "
           f"done: median {med(final):.1f}s max {max(final or [0]):.1f}s  "
           f"WER {wer(words(' '.join(refs)), words(' '.join(heard))) * 100:.1f}%")
     if lead:
         print(f"grey words while speaking: {len(lead)}/{len(seen)} lines, shown median {med(lead):.1f}s before the sentence ended")
+    print("translated by", dict(by))
     return 0
 
 

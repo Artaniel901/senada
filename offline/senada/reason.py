@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import ctypes
 import difflib
+import http.client
 import json
 import os
+import re
 import secrets
+import select
 import socket
 import subprocess
 import time
@@ -264,6 +267,61 @@ def _kill_with_app(process: subprocess.Popen):
     return job
 
 
+class Superseded(Exception):
+    """Nobody waits for this text any more: a newer one was asked."""
+
+
+# MB of the card left free. Windows starts moving memory out with 300 to 500 MB still free, and that costs
+# far more than the layers this keeps off the card: beside Whisper, 28 tokens/s became 7 to 11, while one
+# layer less (58 MB) costs 3%.
+KEEP_FREE = 600
+
+# When the card is over-full Windows moves memory out of it, a whole block at a time. llama.cpp's blocks are
+# 1 GB and one that left did not come back, even with 2 GB free again: Penalar stayed at 4 tokens/s instead of
+# 45 until the app was restarted. Blocks of 128 MB return within two or three answers.
+BLOCK = 128 << 20
+
+_cards: dict = {}
+
+
+def _devices(exe: str) -> str:
+    """What llama-server says about the graphics cards. Asked once (0.8 s): Penalar starts again around every
+    listening session. An answer without a card is not kept, the driver may have been busy."""
+    if exe not in _cards:
+        try:
+            out = subprocess.run([exe, "--list-devices"], capture_output=True, text=True, timeout=30,
+                                 creationflags=0x08000000).stdout
+        except Exception:
+            out = ""
+        if "Vulkan0" not in out:
+            return out
+        _cards[exe] = out
+    return _cards[exe]
+
+
+def placement(devices: str, free: int | None) -> list:
+    """llama-server's arguments for where the model goes. `devices`: its own list of cards; `free`: what the
+    NVIDIA card really has free (catalog.gpu_free_mb). llama.cpp can fit the layers by itself, but it counts
+    what other programs hold as free (5143 MB on a 6 GB card, whatever ran), so that goes into its margin."""
+    if "Vulkan0" not in devices:
+        return ["-ngl", "0", "-t", str(max(2, (os.cpu_count() or 4) - 2))]
+    says = re.search(r"Vulkan0: NVIDIA.*, (\d+) MiB free\)", devices)
+    if free is None or not says:
+        return ["-ngl", "99"]
+    return ["-fitt", str(max(0, int(says[1]) - free + KEEP_FREE))]
+
+
+def companion(model_id: str) -> list:
+    """llama-server's arguments for the small model that guesses the next words. Penalar still chooses every
+    word, but checking two guesses at once is quicker than writing them (47 -> 80 tokens/s). With four, most
+    were wrong and it was slower. Installs from before it existed don't have the file."""
+    for name in catalog.BY_ID[model_id].extra:
+        path = os.path.join(catalog.folder(model_id), name)
+        if os.path.isfile(path):
+            return ["--spec-type", "draft-mtp", "-md", path, "--spec-draft-n-max", "2"]
+    return []
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -271,40 +329,32 @@ def _free_port() -> int:
 
 
 class Reasoner:
-    def __init__(self, model_id: str, device: str = "auto", log=lambda m: None):
+    def __init__(self, model_id: str, device: str = "auto", log=lambda m: None, tried: bool = False):
+        """`tried`: this model has answered here before, so it need not prove it again (2 s beside Whisper)."""
         self.model_id = model_id
         self.log = log
         exe = os.path.join(catalog.llama_folder(), "llama-server.exe")
         gguf = catalog.gguf_path(model_id)
-        gpu = device != "cpu" and self._has_gpu(exe)
-        self.device = "gpu" if gpu else "cpu"
+        where = placement("" if device == "cpu" else _devices(exe), catalog.gpu_free_mb())
+        self.device = "cpu" if where[:2] == ["-ngl", "0"] else "gpu"
         self.port = _free_port()
         self._key = secrets.token_hex(16)
         os.makedirs(paths.data(), exist_ok=True)
         self._log_file = open(os.path.join(paths.data(), "penalar-server.log"), "w", encoding="utf-8")
         args = [exe, "-m", gguf, "--host", "127.0.0.1", "--port", str(self.port), "--api-key", self._key,
-                "-ngl", "99" if gpu else "0", "-c", "8192", "-np", "2", "--no-webui"]
-        if not gpu:
-            args += ["-t", str(max(2, (os.cpu_count() or 4) - 2))]
+                *where, *companion(model_id), "-c", "8192", "-np", "2", "--no-webui"]
         self._server = subprocess.Popen(args, stdout=self._log_file, stderr=subprocess.STDOUT,
+                                        env={**os.environ, "GGML_VK_SUBALLOCATION_BLOCK_SIZE": str(BLOCK)},
                                         stdin=subprocess.DEVNULL, creationflags=0x08000000)  # CREATE_NO_WINDOW
         self._job = _kill_with_app(self._server)
         try:
             self._wait_ready()
-            self._chat("Translate from English into Indonesian:\nHello.", TEXT_SYSTEM.format(src="English", tgt="Indonesian", style=style_rule("casual", "id")),
-                       max_tokens=40, timeout=180)  # the first call compiles the GPU shaders
+            if not tried:  # the first call compiles the GPU shaders
+                self._chat("Translate from English into Indonesian:\nHello.", TEXT_SYSTEM.format(src="English", tgt="Indonesian", style=style_rule("casual", "id")),
+                           max_tokens=40, timeout=180)
         except Exception:
             self.close()
             raise
-
-    @staticmethod
-    def _has_gpu(exe: str) -> bool:
-        try:
-            out = subprocess.run([exe, "--list-devices"], capture_output=True, text=True, timeout=30,
-                                 creationflags=0x08000000).stdout
-            return "Vulkan0" in out
-        except Exception:
-            return False
 
     def _wait_ready(self, limit: float = 180.0) -> None:
         t0 = time.monotonic()
@@ -336,23 +386,44 @@ class Reasoner:
         except Exception:
             pass
 
-    def _chat(self, user: str, system: str, max_tokens: int, timeout: float, think: bool = False) -> str:
+    def _chat(self, user: str, system: str, max_tokens: int, timeout: float, think: bool = False,
+              wanted=lambda: True) -> str:
+        """One question, one whole answer. `wanted` is asked while waiting: once it says no, the connection is
+        closed (llama-server then stops working on the answer) and Superseded raised."""
+        thinking = 3000 if think else 0
+        # The budget as well as the switch: asked for JSON, Gemma thinks about some sentences with the switch
+        # off too, until no words are left for the answer.
         body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                "temperature": 0.2, "max_tokens": max_tokens + (3000 if think else 0),
+                "temperature": 0.2, "max_tokens": max_tokens + thinking,
                 "response_format": {"type": "json_object"},
-                "chat_template_kwargs": {"enable_thinking": think}}
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + self._key})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+                "chat_template_kwargs": {"enable_thinking": think}, "thinking_budget_tokens": thinking}
+        if not wanted():
+            raise Superseded
+        until = time.monotonic() + timeout
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            conn.request("POST", "/v1/chat/completions", json.dumps(body).encode(),
+                         {"Content-Type": "application/json", "Authorization": "Bearer " + self._key})
+            while not select.select([conn.sock], [], [], 0.05)[0]:
+                if not wanted():
+                    raise Superseded
+                if time.monotonic() > until:
+                    raise TimeoutError(f"no answer in {timeout:.0f} s")
+            r = conn.getresponse()
+            if r.status != 200:
+                raise RuntimeError(f"llama-server said {r.status}: {r.read(300)!r}")
             out = json.load(r)
+        finally:
+            conn.close()
         return out["choices"][0]["message"].get("content") or ""
 
     # What the app asks ---------------------------------------------------------------------
 
     def translate_text(self, text: str, src: str, tgt: str, context: str = "", words: str = "",
-                       think: bool = False, style: str = "casual") -> tuple[str, str] | None:
+                       think: bool = False, style: str = "casual", wanted=lambda: True) -> tuple[str, str] | None:
         """A typed or pasted text, whole (so every sentence sees the others): (translation, note), or
-        None when the model gave nothing usable and the caller falls back to NLLB. `style`: STYLES."""
+        None when the model gave nothing usable and the caller falls back to NLLB. `style`: STYLES.
+        `wanted`: see _chat."""
         system = TEXT_SYSTEM.format(src=english(src), tgt=english(tgt), style=style_rule(style, tgt))
         terms = word_list(words)
         out, notes, before = [], [], ""
@@ -368,7 +439,7 @@ class Reasoner:
                 user += "The text just before (already translated):\n" + before[-600:] + "\n"
             user += f"\nTranslate from {english(src)} into {english(tgt)}:\n{piece}"
             reply = self._chat(user, system, max_tokens=min(3000, 200 + len(piece) * 3),
-                               timeout=300 if think else 90, think=think)
+                               timeout=300 if think else 90, think=think, wanted=wanted)
             parsed = parse_reply(reply)
             if parsed is None:
                 return None
