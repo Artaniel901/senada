@@ -114,6 +114,13 @@ class Styles(unittest.TestCase):
             self.assertNotIn("{tgt}", got)
             self.assertNotIn("Keep the tone", got)  # the old rule kept a stiff source stiff
 
+    def test_one_wording_is_asked_for_right_before_the_reply(self):
+        # "he/she wants something", "menghilang/nggak ada kabar": 19 of 60 answers gave a choice. The rule put
+        # among the others left 13 of them, put here 3.
+        for system in (reason.TEXT_SYSTEM, reason.LINE_SYSTEM):
+            before = system.split("Reply with only this JSON object:")[0].rstrip().splitlines()
+            self.assertIn("no alternatives", before[-1])
+
     def test_the_line_gets_the_chosen_style(self):
         r = FakeReasoner(reason.Line("Saya tidak tahu.", [], ""))
         interpret(heard("I don't know"), r, None, [], ("", ""), style="formal")

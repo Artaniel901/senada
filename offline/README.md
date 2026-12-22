@@ -19,9 +19,9 @@ itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk
   jadi kata yang salah dengar ("Coevisien", "fluk semasa") dibetulkan jadi "Koefisien" dan "fluks massa".
   Kalau maknanya tidak sama dengan kata-katanya (idiom, sindiran, basa-basi), ada catatan pendek.
   Untuk kalimat yang sangat aneh, nyalakan **Pikir lebih dalam** di tab Teks (sekitar 10–30 detik).
-- **Kamus bahasa gaul** (baru di 0.3.0): sekitar 370 kata gaul Indonesia, Korea dan Inggris
-  (`senada/slang/*.tsv`), misalnya gabut, julid, zonk, 어쩔티비, 점메추, "ate and left no crumbs". Kata
-  yang ditemukan di kalimat diberikan ke Penalar beserta artinya. NLLB tidak bisa membaca catatan, jadi
+- **Kamus bahasa gaul** (baru di 0.3.0): sekitar 420 kata gaul dan ungkapan Indonesia, Korea dan Inggris
+  (`senada/slang/*.tsv`), misalnya gabut, julid, zonk, "kepalang basah", 어쩔티비, 점메추, "ate and left no
+  crumbs". Yang ditemukan di kalimat diberikan ke Penalar beserta artinya. NLLB tidak bisa membaca catatan, jadi
   kata yang aman diganti ditukar dulu dengan kata bakunya ("mager" jadi "malas bergerak"). Kata yang
   juga punya arti biasa (cabut, garing, bet) hanya diberi catatan. Kata gaul Anda sendiri bisa
   ditambahkan di tab Model, **Bahasa gaul**, satu per baris: `kata = artinya`.

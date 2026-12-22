@@ -38,6 +38,27 @@ class Find(unittest.TestCase):
         forms = [w.form for w in slang.find("킹받네 진짜, 존맛탱이다, TMI였어", "ko")]
         self.assertEqual(forms, ["킹받", "존맛탱", "tmi"])
 
+    def test_everyday_expressions_whose_words_mislead(self):
+        self.assertIn("in too deep", slang.notes("Udah kepalang basah, lanjut aja.", "id"))
+        self.assertIn("get what you pay for", slang.notes("Ada harga, ada rupa.", "id"))
+        self.assertIn("bold", slang.notes("간이 부었구나.", "ko"))
+        # Those that can also be meant word for word say so, or "beli obat nyamuk" becomes a third wheel.
+        for text, lang in (("Beli obat nyamuk di warung.", "id"), ("Anak-anak boleh juga ikut.", "id"),
+                           ("간이 부어서 병원에 입원했어.", "ko"), ("이 사진 한 번만 봐 주세요.", "ko"),
+                           ("Setelah permusuhan pecah, Britania memulai blokade.", "id"), ("Sultan Yogyakarta hadir.", "id"),
+                           ("We stayed rent free at my aunt's.", "en"), ("They raised a red flag at the beach.", "en"),
+                           ("Flex your arm for the doctor.", "en")):
+            self.assertRegex(slang.notes(text, lang), r"otherwise: |; of ", text)
+        # Left out on purpose: Penalar knows these, and the plain sense is the common one.
+        for text, lang in (("Itu tanggung jawab kita semua.", "id"), ("Biar gue yang nanggung biayanya.", "id"),
+                           ("배가 아파요.", "ko"), ("우리 형은 손이 커서 장갑이 안 맞아.", "ko")):
+            self.assertEqual(slang.find(text, lang), [], text)
+
+    def test_no_form_is_listed_twice(self):
+        for lang in ("id", "ko", "en"):
+            forms = [w.form for w in slang._load(lang)]
+            self.assertEqual({f for f in forms if forms.count(f) > 1}, set(), lang)
+
     def test_off_switch(self):
         slang.ENABLED = False
         try:
