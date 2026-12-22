@@ -127,6 +127,8 @@ class SlowServer:
                 allowed = asked.get("thinking_budget_tokens", -1)
                 spent = thinks if allowed < 0 else min(thinks, allowed)
                 answer = '{"translation": "Hi.", "note": ""}' if spent < asked["max_tokens"] else ""
+                if asked["response_format"]["type"] == "text":
+                    answer = "id"
                 end = time.monotonic() + delay
                 while time.monotonic() < end:
                     if select.select([self.connection], [], [], 0.02)[0] and not self.connection.recv(1, socket.MSG_PEEK):
@@ -165,6 +167,9 @@ class HangingUp(unittest.TestCase):
         penalar = self.serve(thinks=5000).penalar()
         for think in (False, True):
             self.assertEqual(penalar.translate_text("가는 날이 장날", "ko", "id", think=think), ("Hi.", ""))
+
+    def test_the_language_is_asked_for_as_a_bare_word(self):
+        self.assertEqual(self.serve().penalar().language("Mager ah"), "id")  # as JSON it took twice as long
 
     def test_a_text_nobody_wants_any_more_is_dropped_at_the_server_too(self):
         s, t0 = self.serve(delay=5), time.monotonic()

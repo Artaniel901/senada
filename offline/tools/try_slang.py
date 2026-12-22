@@ -15,8 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("SENADA_HOME", tempfile.mkdtemp(prefix="senada-try-"))
 
 from senada import catalog  # noqa: E402
-
-catalog.use_gpu_libraries()
+from senada.app import Api  # noqa: E402
 
 from senada.reason import Reasoner  # noqa: E402
 from senada.translate import Translator  # noqa: E402
@@ -44,6 +43,10 @@ def main(argv: list[str]) -> int:
     out_path = argv[0]
     reasoner = None if only == "nllb" else Reasoner(catalog.DEFAULT["llm"])
     translator = None if only == "penalar" else Translator(device="cpu" if reasoner else "auto")
+    # Typed text goes in as in the window, source on automatic: told the language here, Penalar did well on
+    # sentences the app took for Spanish.
+    api = Api()
+    api._engines.reasoner, api._engines.translator = reasoner, translator
     with open(out_path, "w", encoding="utf-8") as out:
         out.write("src\ttgt\ttext\tmeaning\tline\ttext_mode\tnllb\tseconds\n")
         for src, tgt, text, meaning in cases():
@@ -52,8 +55,10 @@ def main(argv: list[str]) -> int:
             if reasoner:
                 got = reasoner.translate_line(text, src, tgt)
                 line = (got.translation + (f"  [{got.note}]" if got.note else "")) if got else "(none)"
-                got = reasoner.translate_text(text, src, tgt)
-                typed = (got[0] + (f"  [{got[1]}]" if got[1] else "")) if got else "(none)"
+                got = api.translate(text, "auto", tgt, remember=False)
+                typed = got.get("text", got.get("error")) + (f"  [{got['note']}]" if got.get("note") else "")
+                if got.get("src") != src or got.get("engine") != "penalar":
+                    typed += f"  (!! taken for {got.get('src')}, by {got.get('engine')})"
             if translator:
                 nllb = translator.translate(text, src, tgt)
             row = [src, tgt, text, meaning, line, typed, nllb, f"{time.time() - t:.1f}"]

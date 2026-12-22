@@ -8,6 +8,9 @@ upstream Linux engine in `../linux/cicada/core` unchanged.
 (https://github.com/finktheartist/sakuga-vfx), Copyright (c) 2026 Justin Finkelman, MIT License
 (see `ui/vendor/sakuga/LICENSE`).
 
+`senada/words.tsv` lists the commonest words of 20 languages, counted in sentences from **Tatoeba**
+(https://tatoeba.org), CC BY 2.0 FR, with everyday Indonesian spellings added.
+
 Downloaded at run time, not part of this repository:
 
 - NLLB-200 (Meta AI), CC-BY-NC-4.0: non-commercial use only. CTranslate2 conversions by OpenNMT

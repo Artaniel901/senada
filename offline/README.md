@@ -28,7 +28,8 @@ itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk
 
 - **Teks**: ketik atau tempel teks, lalu terjemahkan antar **202 bahasa**, yaitu semua bahasa yang
   dikenal NLLB-200. Indonesia, Korea dan Inggris ada di depan; sisanya urut abjad di "Bahasa lain".
-  Bahasa sumber dideteksi otomatis. Bisa menerjemahkan sambil mengetik, dan terjemahan terbaru
+  Bahasa sumber dideteksi otomatis dari aksara dan kata-kata yang paling umum; yang masih meragukan
+  ditanyakan ke Penalar (0,1 detik). Bisa menerjemahkan sambil mengetik, dan terjemahan terbaru
   disimpan di riwayat. Ada bahasa daerah (Jawa, Sunda, Minang, Bali, Banjar, Bugis, Aceh), bahasa
   Arab sehari-hari (Mesir, Maroko, Irak, Syam, …), dan banyak bahasa Asia, Afrika dan Eropa.
   Suara langsung bisa mendengar 98 di antaranya; sisanya untuk teks.
@@ -98,7 +99,7 @@ keduanya bergantian (`Engines` di `app.py`):
   sisa memori kartunya di bawah 1,3 GB waktu aplikasi dibuka, Whisper baru dimuat saat pertama kali
   mendengarkan: memuatnya lebih awal menggusur sebagian Penalar selama Anda mengetik.
 - Begitu Suara langsung atau Berkas rekaman mulai, Whisper masuk ke kartu dan Penalar dimuat ulang
-  sebanyak yang masih muat (16–28 token per detik). Ini perlu 7–10 detik, atau sekitar 13 detik kalau
+  sebanyak yang masih muat (sekitar 0,7 detik per kalimat). Ini perlu 8–10 detik, atau 15–18 detik kalau
   Whisper harus dimuat dulu; kalimat yang terdengar sebelum itu diterjemahkan NLLB.
 - Setelah selesai, Penalar memakai seluruh kartu lagi.
 
@@ -127,6 +128,8 @@ Yang baru ada di `senada/`:
 - `asr.py`: Whisper lewat faster-whisper.
 - `translate.py`: NLLB lewat CTranslate2.
 - `reason.py`: Penalar, Gemma 4 lewat `llama-server`.
+- `detect.py`: menebak bahasa teks dari `words.tsv`, kata-kata paling umum di 20 bahasa yang dihitung
+  dari kalimat [Tatoeba](https://tatoeba.org) (CC BY 2.0 FR).
 - `capture.py`: suara komputer lewat WASAPI loopback, plus mikrofon.
 - `live.py`: alur langsung.
 - `app.py`: jendela pywebview.

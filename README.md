@@ -66,6 +66,7 @@ Cicada's apps for Mac, Windows, Linux and Android live on in the upstream reposi
 - NLLB-200 by Meta: CC-BY-NC 4.0, **non-commercial use only**
 - Whisper by OpenAI: MIT
 - Gemma 4 by Google: Apache-2.0, run with llama.cpp (MIT)
+- Word lists for language detection: counted in [Tatoeba](https://tatoeba.org) sentences (CC BY 2.0 FR)
 
 The code is under the Apache License 2.0 ([LICENSE](LICENSE)). All notices are in
 [offline/NOTICE.md](offline/NOTICE.md).

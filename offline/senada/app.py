@@ -89,7 +89,8 @@ class Engines:
 
     Those two don't fit a 6 GB card together either: with Whisper there as well, Penalar wrote 5 tokens a
     second instead of 45. So where room is short Penalar has the card to itself while nobody listens, and
-    listen() starts it again beside Whisper with as many layers as fit (16 to 28 tokens a second)."""
+    listen() starts it again beside Whisper with as many layers as fit (0.7 s a sentence, 1.2 without its
+    helper model)."""
 
     ORDER = ("llm", "mt", "asr")  # typed text first: it is the page the app opens on
     WHISPER = 1300  # MB Whisper turbo takes on the card, with what it needs while hearing
@@ -340,7 +341,9 @@ class Api:
         usable). `deep` lets Penalar think first: the Translate button with Pikir lebih dalam, never typing."""
         guessed = None
         if src == "auto":
-            guessed = detect.detect(text)
+            guessed, sure = detect.guess(text)
+            if not sure:
+                guessed = self._ask_language(text, wanted) or guessed
             src = guessed or ("en" if tgt != "en" else "id")
         if src == tgt:
             # Nothing to translate: no engine needed (one still loading must not turn this into an error).
@@ -387,6 +390,18 @@ class Api:
             self._history.add(src, tgt, text, out)
         return {"text": out, "note": note, "src": src, "guessed": guessed, "ms": ms, "device": device,
                 "engine": engine, "deep": bool(deep and engine == "penalar")}
+
+    def _ask_language(self, text: str, wanted) -> str | None:
+        """Penalar names the language that the words leave open. None without it, or when it can't."""
+        self._engines.wait("llm")
+        rs = self._engines.reasoner
+        try:
+            return rs.language(text, wanted) if rs else None
+        except reason.Superseded:
+            raise
+        except Exception:
+            log("penalar language failed: " + traceback.format_exc())
+            return None
 
     def clear_history(self) -> bool:
         self._history.clear()
