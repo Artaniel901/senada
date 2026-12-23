@@ -5,7 +5,8 @@
 <h1 align="center">Senada</h1>
 
 <p align="center">
-  Translate text and live speech on your Windows PC. No account, no API key, nothing sent online.
+  Translate text and live speech on your Windows PC. No account, no API key, and nothing you type or say is
+  sent online.
 </p>
 
 <p align="center">
@@ -22,9 +23,12 @@
 - **Floating subtitles.** A small bar over any window shows the latest line.
 - **Recordings.** Every session is saved as a bilingual transcript you can search and export as text,
   SRT subtitles or a Markdown table. A video or audio file can be translated the same way.
-- **Penalar.** An optional local language model (Gemma 4) that translates what was meant rather than word
-  for word. It uses the lines before to fix misheard names and terms, knows common slang, and lets you
-  choose **Everyday** or **Formal** wording.
+- **Penalar** (**Reasoner** in the English app). An optional local language model (Gemma 4) that translates
+  what was meant rather than word for word. It uses the lines before to fix misheard names and terms, knows
+  common slang, and lets you choose **Everyday** or **Formal** wording.
+- **Fix.** Press **Fix** under a wrong translation, or beside a line of a session, and write over it. A
+  finished translation is kept as you wrote it. If you write what was meant instead, in any language,
+  Senada translates again to say that. The same text then always gets your words.
 - **Your words.** A list of names and terms to spell your way, and your own slang dictionary.
 - The app itself speaks Indonesian, English or Korean.
 
@@ -45,14 +49,19 @@ Everything runs on your computer, using open models downloaded once from the Mod
 On an NVIDIA card with 6 GB, Whisper turbo and Gemma 4 E4B take turns: Penalar has the card while you
 type and makes room for Whisper while Senada listens. Without a card it runs on the CPU, more slowly.
 
+The window itself is drawn by WebView2, a part of Windows. It asks Microsoft for its own settings when it
+opens; your words are not in that request.
+
 ## Install
 
 You need Windows 10 or 11 (64-bit) and Python 3.12.
 
 1. Download this repository and open the `offline` folder.
 2. Run `setup.cmd` once. It creates the Python environment inside that folder.
-3. Open Senada from the Start menu or with `Senada.lnk`.
-4. On the **Models** page, download a translator and a listener; add Penalar if you want it.
+3. Open Senada from the Start menu or with `Senada.lnk`. It opens in Indonesian; the menu at the top right
+   changes that.
+4. On the **Models** page, download a translator and a listener; add Penalar if you want it. With an
+   NVIDIA card, press **Enable GPU** there too (553 MB).
 
 The full guide, in Indonesian, is in [offline/README.md](offline/README.md).
 

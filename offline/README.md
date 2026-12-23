@@ -8,8 +8,9 @@ pembicara. Dibangun di atas [Cicada](https://github.com/wquguru/cicada) (Apache-
 kontrolnya memakai [Sakuga VFX](https://github.com/finktheartist/sakuga-vfx) (MIT).
 
 Cicada versi Windows mengirim suara ke layanan AI di internet dan butuh key. Senada mengganti mesin
-itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk mengunduh model.
-(Sampai 0.2.0 namanya Cicada Offline.)
+itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk mengunduh model; teks dan
+suara Anda tidak pernah dikirim. Jendelanya digambar WebView2, bagian dari Windows, yang meminta
+pengaturannya sendiri ke Microsoft saat dibuka. (Sampai 0.2.0 namanya Cicada Offline.)
 
 ## Yang bisa dilakukan
 
@@ -25,14 +26,13 @@ itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk
   kata yang aman diganti ditukar dulu dengan kata bakunya ("mager" jadi "malas bergerak"). Kata yang
   juga punya arti biasa (cabut, garing, bet) hanya diberi catatan. Kata gaul Anda sendiri bisa
   ditambahkan di tab Model, **Bahasa gaul**, satu per baris: `kata = artinya`.
-- **Koreksi**: kalau terjemahannya salah, tekan **Koreksi** (pensil) dan tulis di atasnya. Terjemahan yang
-  sudah jadi disimpan apa adanya. Kalau yang Anda tulis adalah *maksudnya*, dalam bahasa apa pun, Senada
-  menerjemahkan ulang dengan maksud itu. Di Suara langsung dan Rekaman, kata yang salah dengar juga bisa
-  dibetulkan di situ. Teks yang sama lalu selalu memakai kata-kata Anda. Di teks lain yang artinya sama Penalar
-  sering ikut memakainya (8 dari 13 kalimat uji). Daftarnya ada di tab Model, dengan **Hapus** dan
-  **Kembalikan**, dan hanya tersimpan di komputer ini (`data/corrections.json`). Kalau Senada ditutup selagi
-  koreksi masih diterjemahkan, koreksinya tetap disimpan dulu.
-
+- **Koreksi** (baru di 0.4.0): kalau terjemahannya salah, tekan **Koreksi** (pensil) dan tulis di atasnya.
+  Terjemahan yang sudah jadi disimpan apa adanya. Kalau yang Anda tulis adalah *maksudnya*, dalam bahasa apa
+  pun, Senada menerjemahkan ulang dengan maksud itu. Di Suara langsung dan Rekaman, kata yang salah dengar
+  juga bisa dibetulkan di situ. Teks yang sama lalu selalu memakai kata-kata Anda. Di teks lain yang artinya
+  sama Penalar sering ikut memakainya (8 dari 13 kalimat uji). Daftarnya ada di tab Model, dengan **Hapus**
+  dan **Kembalikan**, dan hanya tersimpan di komputer ini (`data/corrections.json`). Kalau Senada ditutup
+  selagi koreksi masih diterjemahkan, koreksinya tetap disimpan dulu.
 - **Teks**: ketik atau tempel teks, lalu terjemahkan antar **202 bahasa**, yaitu semua bahasa yang
   dikenal NLLB-200. Indonesia, Korea dan Inggris ada di depan; sisanya urut abjad di "Bahasa lain".
   Bahasa sumber dideteksi otomatis dari aksara dan kata-kata yang paling umum; yang masih meragukan
@@ -73,7 +73,9 @@ itu dengan model yang jalan di komputer ini. Internet hanya dipakai sekali untuk
 6. Untuk terjemahan yang paham maksud, unduh **Penalar · Kualitas** (4,8 GB). Mesinnya (llama.cpp,
    39 MB) ikut terunduh. Penalar memakai GPU lewat Vulkan, jadi kartu AMD dan Intel juga bisa.
 
-Model, pengaturan, riwayat, koreksi dan rekaman tersimpan di folder ini: `models/` dan `data/`.
+Model, pengaturan, riwayat, koreksi dan rekaman tersimpan di folder ini: `models/` dan `data/`. Untuk
+memperbarui Senada, tutup dulu, lalu salin folder `offline` yang baru ke atas yang lama: isi kedua folder
+itu tidak ikut terganti.
 
 ## Model
 
